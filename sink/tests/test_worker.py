@@ -1,3 +1,4 @@
+import pathlib
 import re
 
 import pytest
@@ -119,6 +120,8 @@ def test_topic_regex_matches_the_contract_and_never_the_dlq():
         "qm.dataquality.fallback.v1",
         "qm.http.access.v1",
         "qm.assistant.chat.v1",
+        "qm.trading.order.v1",
+        "qm.trading.kill_switch.v1",
     ]:
         assert rx.match(ok), ok
     for no in [
@@ -192,3 +195,14 @@ def test_run_exits_when_the_consumer_never_gets_its_partitions_back(parts):
 def test_max_unassigned_is_configurable():
     assert Config.from_env({}).max_unassigned_s == 120
     assert Config.from_env({"SINK_MAX_UNASSIGNED_S": "30"}).max_unassigned_s == 30
+
+
+def test_topic_regex_archives_every_event_topic_of_topics_yml():
+    # A topic added to topics.yml but missed by the regex is never archived: the
+    # events stay in Kafka for 90 days, then are gone. Only the DLQ is excluded.
+    topics_yml = pathlib.Path(__file__).resolve().parents[2] / "topics" / "topics.yml"
+    names = re.findall(r"name: (qm\.[^,\s]+)", topics_yml.read_text())
+    assert "qm.trading.order.v1" in names
+    rx = re.compile(DEFAULT_TOPICS_REGEX)
+    for name in names:
+        assert bool(rx.match(name)) == (name != "qm.dlq.v1"), name

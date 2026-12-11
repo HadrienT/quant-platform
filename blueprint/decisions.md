@@ -561,3 +561,92 @@ partitions, no change of offsets. A consumer subscribed by **regex** (the sink) 
 the new topics at its next metadata refresh (`topic.metadata.refresh.interval.ms`, set to
 30 s in `sink/audit_sink/__main__.py`) and triggers one rebalance of its group; a consumer with an **explicit list**
 (`data-quality`) never sees them, which is why the regex was chosen for the archive.
+
+---
+
+## ADR-020 — A second producer: `quant-trading`'s audit events
+
+Closes issue #16 (counterparts HadrienT/quant-trading#3, lot T2, and
+HadrienT/quant-trading#7, lot T6; producer decisions in quant-trading ADR-012 and ADR-019).
+
+**Context.** `quant-trading` is the execution service (paper trading on Interactive Brokers).
+Every decision, order state change, execution, reconciliation, risk verdict, kill switch action,
+book cash event and operating alert goes to the audit, in this contract's envelope, through a
+transactional outbox (written with the book entry, then published; `event_id` makes the
+publication idempotent). Its outbox already writes these envelopes, to a JSONL spool until the
+topics exist. Trading records must outlive web requests by years, which the global 12-month
+retention of `audit.events` could not express.
+
+**Decision.**
+
+1. **Eight topics, one per type**, `qm.trading.<subject>.v1`, declared in `topics/topics.yml`
+   and `docs/contract.md` §2: `decision`, `order`, `execution`, `reconciliation`, `risk`,
+   `kill_switch`, `book`, `alert`. The last two were added by the producer (its ADR-019): cash
+   flows, variation margin, expiries, exercises, assignments, adjustments; and its operating
+   alerts, real or drill. One topic per subject, as in ADR-019 here: one schema and one
+   registry subject per topic.
+2. **`qm` is the platform's namespace, not quant-modeling's prefix.** The convention stays
+   `qm.<domain>.<subject>.v<N>`; the domain says what the event is about and
+   `producer.service` says who emitted it. A domain belongs to one producer (`trading` to
+   `quant-trading`, `audit`/`http`/`assistant` to `quant-modeling`).
+3. **Key: the account**, 3 partitions, 90 days in Kafka. What must stay in order is one
+   account's sequence of one type (an order's life, its executions); same key, same
+   partition. 3 partitions now, although one paper account leaves two idle, because raising
+   the count later moves keys between partitions and breaks that order during the change.
+   Nothing orders events **across** topics: the book, not Kafka, is the total order, and each
+   payload carries the book event and its timestamp.
+4. **Retention in the audit database: 60 months for `trading.*`** (migration `0007`).
+   MiFID II (Directive 2014/65/EU, Art. 16(6)) and MiFIR (Regulation 600/2014, Art. 25) keep
+   records of orders and transactions at least five years; Delegated Regulation 2017/580
+   (RTS 24, order data kept by trading venues) lists what an order record holds. A paper account is not
+   bound by them: this is the desk practice, adopted because the project is meant to learn it.
+   Retention stays a whole-partition operation (a partition mixes every type and a row-by-row
+   `DELETE` is forbidden), so a policy **holds** a monthly partition: `audit.retention_policy`
+   lists `(type_pattern, months)`, `audit.retention_holds()` names the partitions past the
+   global window that one of them keeps, and `audit.drop_expired_partitions()` skips them.
+   The maintenance prints each hold.
+5. **`username`** carries the operator when a person acts (a manual order, a kill switch
+   trigger or re-arm, a drill), `null` when the service acts alone. `request_id` and
+   `trace_id` are `null`: there is no HTTP request behind a trading event.
+6. **Sink**: its regex gains `trading`:
+   `^(qm\.(audit|dataquality|assistant|trading)\..+|qm\.http\.access\.v1)$`. A test now
+   checks that every topic of `topics.yml` except the DLQ matches it, so the next new domain
+   cannot be forgotten. `data-quality` keeps its explicit list.
+7. **Alerts and dashboard**, read from the audit trail (Postgres data source), not from the
+   service's metrics: the page rests on the same records as the post-mortem, and the
+   platform needs no access to the trading host. New group `quant-trading` in
+   `alerts/rules.yml`, routed to ntfy like the others:
+   - `qt-kill-switch`: an account whose latest kill switch event is a trigger. A **state**:
+     it fires until the re-arm is audited.
+   - `qt-reconciliation-break`: an account whose latest reconciliation is not clean (state).
+   - `qt-broker-disconnected`: an account whose latest broker alert is a disconnection older
+     than 5 minutes (the Gateway's own reconnections are shorter).
+   - `qt-critical-alert`: any other critical `trading.alert` in 3 minutes (unknown order,
+     failed send, halted trading day…). Drills fire it on purpose: quant-trading's lot T6 is
+     done when each alert has fired once in an exercise.
+   Dashboard `grafana/dashboards/trading.json` (uid `qt-trading`): the same four states, the
+   activity by type, and the alerts, kill switch, reconciliation and risk records.
+8. **Order of deployment**: this change first (`topics-init` creates the topics, the sink
+   subscribes at its next metadata refresh, `audit-migrate` applies `0007`), then the producer
+   switches its publisher from the JSONL spool to Kafka. Its outbox republishes what waits,
+   with the original `occurred_at`.
+
+**Rejected.**
+- *A separate prefix (`qt.trading.…`)*: the prefix would then say who produced the event, which
+  `producer.service` already says, and every consumer regex would grow per producer.
+- *Key by strategy*: the kill switch, reconciliation and limits act per account, and one
+  strategy's orders on two accounts are two independent sequences.
+- *A separate table `audit.trading_events` with its own retention* (option (b) of ADR-011 §5):
+  a contract change for the sink, the grants, the hash chain and every view, to save disk.
+  The cost of holds is measured instead: about 80 MB a month today (`pg_total_relation_size`
+  per partition, 2026-11: 83 MB), so five years of every type is about 5 GB. If that becomes a
+  problem, (b) is the way out, and a new ADR.
+- *Alerts on quant-trading's Prometheus series* (`qt_*`, written to a node_exporter textfile):
+  nothing here scrapes that host today, and an alert on a metric can disagree with the
+  record. Kept as a later addition for freshness (outbox lag), where the audit trail cannot
+  see what has not arrived.
+
+**Learning note.** A retention *policy* that only lengthens is cheap to make safe: the worst
+case of a mistake is keeping too much. One that shortened would need to remove rows from a
+partition, which is exactly the `DELETE` the append-only rule forbids; that is why legal
+retention on a mixed table is always "the longest requirement wins".

@@ -3,9 +3,11 @@
 import os
 from dataclasses import dataclass, field
 
-# qm.audit.*, qm.dataquality.*, qm.assistant.* and qm.http.access.v1 — NOT qm.dlq.v1
+# qm.audit.*, qm.dataquality.*, qm.assistant.*, qm.trading.* and qm.http.access.v1 — NOT qm.dlq.v1
 # (the sink's own dead-letter topic must never feed back into it).
-DEFAULT_TOPICS_REGEX = r"^(qm\.(audit|dataquality|assistant)\..+|qm\.http\.access\.v1)$"
+DEFAULT_TOPICS_REGEX = (
+    r"^(qm\.(audit|dataquality|assistant|trading)\..+|qm\.http\.access\.v1)$"
+)
 
 
 @dataclass(frozen=True)

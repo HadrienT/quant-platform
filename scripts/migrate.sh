@@ -71,5 +71,7 @@ sql -At -c "SELECT 'partitions created: ' || audit.ensure_partitions($PARTITIONS
 if [[ "$mode" == "maintain" ]]; then
   dry="false"
   [[ "$DRY_RUN" == "1" ]] && dry="true"
+  # Partitions past the window that a per-type policy keeps (0007, ADR-020): say so, every run.
+  sql -At -c "SELECT 'partition held: ' || partition_name || ' (' || type_pattern || ', until ' || held_until || ')' FROM audit.retention_holds($RETENTION_MONTHS)"
   sql -At -c "SELECT 'partitions dropped (dry_run=$dry): ' || coalesce(array_to_string(audit.drop_expired_partitions($RETENTION_MONTHS, $dry), ', '), '-')"
 fi

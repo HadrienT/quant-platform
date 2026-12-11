@@ -4,7 +4,8 @@ Ce document est **canonique dans `quant-platform`**. Toute modification passe pa
 un ADR ([`../blueprint/decisions.md`](../blueprint/decisions.md)) et par une issue
 dans chacun des dépôts concernés. Le producteur actuel est `quant-modeling`
 (`api/app/audit/`) ; la conception côté producteur est dans son
-`blueprint/wp/18-observability.md`.
+`blueprint/wp/18-observability.md`. Second producer: `quant-trading`
+(`src/quant_trading/audit/`, transactional outbox; ADR-020).
 
 Le contrat tient en trois choses : **l'enveloppe**, les **topics**, et les
 **rôles de base de données**. Les **payloads** appartiennent au producteur ; l'enveloppe a un JSON Schema
@@ -33,7 +34,7 @@ exécutable : [`common/qp_common/envelope.schema.json`](../common/qp_common/enve
 | `version` | version du **schéma du payload** (pas de l'enveloppe) |
 | `occurred_at` | horodatage UTC de l'événement, **posé par le producteur** (pas par le sink) ; sert à la partition mensuelle |
 | `request_id` / `trace_id` | relient l'événement à la requête HTTP et à la trace OpenTelemetry |
-| `username` | `null` pour l'anonyme |
+| `username` | `null` pour l'anonyme. `quant-trading`: the operator when a person acts (manual order, kill switch, drill), `null` when the service acts alone; its `request_id` and `trace_id` are `null` (ADR-020) |
 | `producer` | qui a émis, avec quel build : indispensable au *replay* |
 | `payload` | modèle typé du producteur ; **jamais** de mot de passe, jeton, en-tête `Authorization` |
 
@@ -43,7 +44,8 @@ récupérable depuis l'audit.
 
 ## 2. Topics
 
-Convention : `qm.<domaine>.<sujet>.v<N>`. Un topic par sujet (un sujet = un
+Convention : `qm.<domaine>.<sujet>.v<N>`. `qm` is the platform's namespace, shared by every
+producer; a domain belongs to one producer, and `producer.service` says who emitted (ADR-020). Un topic par sujet (un sujet = un
 schéma + une rétention). Définis **en code** dans `topics/topics.yml`, créés de
 façon idempotente par `scripts/`.
 
@@ -54,6 +56,14 @@ façon idempotente par `scripts/`.
 | `qm.audit.xva.v1` | `username` (or `anon:<ip hash>`) | 3 | 90 d | `xva.valuation`: one xVA run, enough to replay it (ADR-019) |
 | `qm.audit.backtest.v1` | `username` (or `anon:<ip hash>`) | 3 | 90 d | `backtest.run`: one backtest run (ADR-019) |
 | `qm.audit.admin.v1` | `username` | 1 | 90 d | `admin.site_pages`: an admin action on the site pages (ADR-019) |
+| `qm.trading.decision.v1` | account | 3 | 90 d | `trading.decision`: a strategy decision, its inputs and wheel builds (ADR-020) |
+| `qm.trading.order.v1` | account | 3 | 90 d | `trading.order`: each order state change, with the client order id |
+| `qm.trading.execution.v1` | account | 3 | 90 d | `trading.execution`: each execution, correction (bust) and commission |
+| `qm.trading.reconciliation.v1` | account | 3 | 90 d | `trading.reconciliation`: each reconciliation, clean or with its breaks |
+| `qm.trading.risk.v1` | account | 3 | 90 d | `trading.risk`: a refused pre-trade verdict, a limit change |
+| `qm.trading.kill_switch.v1` | account | 3 | 90 d | `trading.kill_switch`: trigger and re-arm, with the reason |
+| `qm.trading.book.v1` | account | 3 | 90 d | `trading.book`: cash flow, variation margin, expiry, exercise, assignment, adjustment |
+| `qm.trading.alert.v1` | account | 3 | 90 d | `trading.alert`: an operating alert, real or drill (`payload.event.drill`) |
 | `qm.dataquality.fallback.v1` | `kind` | 1 | 90 j | un repli ou une donnée périmée / proxifiée |
 | `qm.http.access.v1` | `route` | 3 | 14 j | une requête HTTP (volumineux, faible valeur d'audit) |
 | `qm.assistant.chat.v1` | `username` | 1 | 30 j | latence, script valide ou non ; **pas le contenu** par défaut |
@@ -109,6 +119,13 @@ ni ne les lit : le contrat producteur ↔ plateforme n'en est pas modifié.
 
 Partitions **mensuelles**. La rétention légale consiste à détacher puis
 supprimer une partition entière — jamais un `DELETE` ligne à ligne.
+
+**Retention by type (migration `0007`, ADR-020).** The global window is
+`AUDIT_RETENTION_MONTHS` (12). `audit.retention_policy` lists the types kept longer:
+`trading.%` 60 months (MiFID II order and transaction records). A partition past the
+global window that still holds such a row inside its policy's window is **kept whole**,
+other types with it (`audit.retention_holds()` names them). A policy can only lengthen
+retention.
 
 ## 4. Sémantique de livraison
 
