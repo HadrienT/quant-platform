@@ -8,6 +8,14 @@
 # noDataState says what "no data" means for THAT alert (silence, or a problem).
 apiVersion: 1
 
+# Grafana keeps a provisioned rule whose uid disappears from this file: a rule that is
+# renamed or removed must be listed here, or it lives on (and keeps notifying) in prod.
+deleteRules:
+  # Replaced by qt-paging-alert / qt-notice-alert (ADR-021); left alone it would page
+  # a second time for every critical trading alert.
+  - orgId: 1
+    uid: qt-critical-alert
+
 groups:
   - orgId: 1
     name: quant-platform
