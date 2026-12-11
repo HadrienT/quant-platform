@@ -141,7 +141,7 @@ groups:
         for: 5m
         annotations:
           summary: 'API server error ratio above 5%'
-          description: '5xx ratio is {{ humanizePercentage $values.B.Value }} over 10 minutes. See the API dashboard and the error logs.'
+          description: '5xx ratio is {{ if $values.B.Value }}{{ humanizePercentage $values.B.Value }}{{ else }}unknown{{ end }} over 10 minutes. See the API dashboard and the error logs.'
         labels:
           severity: critical
 
@@ -404,21 +404,24 @@ groups:
         labels:
           severity: critical
 
-  # quant-trading (ADR-020, issue #16): read from the audit trail, not from its metrics,
-  # so the alert rests on the same records as the post-mortem. Its own catalog
-  # (quant-trading src/quant_trading/supervision/catalog.py) says which alert pages.
+  # quant-trading (ADR-020, ADR-021; issues #16, #17). Two sources: the audit trail
+  # (what happened, the same records as the post-mortem) and the service's metrics
+  # (its state each minute, through node-exporter). The label `page` mirrors the
+  # catalog's flag (quant-trading src/quant_trading/supervision/catalog.py);
+  # page="no" is routed to the low-priority ntfy (alerts/policies.yml).
   - orgId: 1
     name: quant-trading
     folder: Quant trading
     interval: 30s
     rules:
 
-      # Why this threshold: A STATE, not an event count: the number of accounts whose latest kill switch event is a
-      #   trigger. It fires as soon as quant-trading audits the trigger and stays firing until the switch is re-armed
-      #   (manually, with a written reason, quant-trading ADR-007). Zero tolerance: a triggered switch means every order
-      #   was cancelled. Index (type, occurred_at) keeps the query cheap.
+      # Why this threshold: A STATE, not an event count: the number of accounts whose latest kill switch event is a trigger. It fires as
+      #   soon as quant-trading audits the trigger and stays firing until the switch is re-armed (manually, with a
+      #   written reason, quant-trading ADR-007). Zero tolerance: a triggered switch means every order was cancelled.
+      #   Index (type, occurred_at) keeps the query cheap. Drills do not touch the switch (they raise a trading.alert
+      #   only), so they never reach this rule.
       - uid: qt-kill-switch
-        title: Trading kill switch triggered
+        title: 'Trading kill switch triggered'
         condition: C
         data:
           - refId: A
@@ -456,12 +459,13 @@ groups:
           description: '{{ $values.B }} account(s) halted by the kill switch. Read the reason on the Trading dashboard; re-arm only once the cause is understood (quant-trading docs/incident.md#kill-switch).'
         labels:
           severity: critical
+          page: 'yes'
 
-      # Why this threshold: A STATE: accounts whose latest reconciliation is not clean. The book and the broker
-      #   disagree and quant-trading halts trading until it is explained (its principle 6), so any break is critical and
-      #   the alert holds until a clean reconciliation is audited.
+      # Why this threshold: A STATE: accounts whose latest reconciliation is not clean. The book and the broker disagree and quant-
+      #   trading halts trading until it is explained (its principle 6), so any break is critical and the alert holds
+      #   until a clean reconciliation is audited.
       - uid: qt-reconciliation-break
-        title: Trading reconciliation break
+        title: 'Trading reconciliation break'
         condition: C
         data:
           - refId: A
@@ -499,13 +503,16 @@ groups:
           description: '{{ $values.B }} account(s) with an unexplained reconciliation break; trading is halted. See the Trading dashboard (quant-trading docs/incident.md#reconciliation).'
         labels:
           severity: critical
+          page: 'yes'
 
-      # Why this threshold: Accounts whose latest broker_disconnected / broker_reconnected alert is a disconnection
-      #   older than 5 minutes. The IB Gateway drops and restores its session by itself around its nightly reset and on
-      #   network blips; a reconnection within 5 minutes needs nobody. Past that the session will not come back alone
-      #   (weekly login, two- factor) and nothing can be sent. Drills count: an exercise must fire the real alert.
+      # Why this threshold: Accounts whose latest REAL broker_disconnected / broker_reconnected alert is a disconnection older than 5
+      #   minutes. The IB Gateway drops and restores its session by itself around its nightly reset and on network
+      #   blips; a reconnection within 5 minutes needs nobody. Past that the session will not come back alone (weekly
+      #   login, two-factor) and nothing can be sent. Drills are left out here: a drilled disconnection is never
+      #   followed by a reconnection, so it would hold this state forever. A drill pages through qt-paging-alert
+      #   instead.
       - uid: qt-broker-disconnected
-        title: Broker disconnected for more than 5 minutes
+        title: 'Broker disconnected for more than 5 minutes'
         condition: C
         data:
           - refId: A
@@ -517,7 +524,7 @@ groups:
               format: table
               rawQuery: true
               editorMode: code
-              rawSql: 'SELECT count(*) AS value FROM (SELECT DISTINCT ON (payload->>''account'') payload->''event''->>''name'' AS last, occurred_at FROM audit.events WHERE type = ''trading.alert'' AND payload->''event''->>''name'' IN (''broker_disconnected'', ''broker_reconnected'') ORDER BY payload->>''account'', occurred_at DESC) s WHERE last = ''broker_disconnected'' AND occurred_at < now() - interval ''5 minutes'''
+              rawSql: 'SELECT count(*) AS value FROM (SELECT DISTINCT ON (payload->>''account'') payload->''event''->>''name'' AS last, occurred_at FROM audit.events WHERE type = ''trading.alert'' AND payload->''event''->>''name'' IN (''broker_disconnected'', ''broker_reconnected'') AND NOT coalesce((payload->''event''->>''drill'')::boolean, false) ORDER BY payload->>''account'', occurred_at DESC) s WHERE last = ''broker_disconnected'' AND occurred_at < now() - interval ''5 minutes'''
           - refId: B
             datasourceUid: __expr__
             model:
@@ -543,14 +550,18 @@ groups:
           description: '{{ $values.B }} account(s) without a broker session for more than 5 minutes: nothing is sent. Check the IB Gateway (quant-trading docs/incident.md#broker).'
         labels:
           severity: critical
+          page: 'yes'
 
-      # Why this threshold: Any critical trading.alert in the last 3 minutes (unknown order, failed send, halted
-      #   trading day…): quant- trading's catalog marks these as waking someone. The three alerts above already cover
-      #   kill_switch_triggered, realtime_limit_breach (it triggers the switch), reconciliation_break and
-      #   broker_disconnected, so they are left out to page once, not twice. 3 minutes = 6 evaluations: one event cannot
-      #   fall between two. Drills (payload.event.drill) are included on purpose.
-      - uid: qt-critical-alert
-        title: Critical trading alert
+      # Why this threshold: Each trading.alert the catalog marks page=yes (quant-trading supervision/catalog.py, list mirrored here:
+      #   kill_switch_triggered, realtime_limit_breach, reconciliation_break, order_unknown, order_send_failed,
+      #   broker_disconnected, trading_day_halted, pin_risk), within 3 minutes = 6 evaluations, so one event cannot
+      #   fall between two. One alert instance per (alert, drill): the summary says DRILL for an exercise, which must
+      #   page like a real alert (quant-trading T6 is done when every alert has fired once in a drill). Real
+      #   kill_switch_triggered, realtime_limit_breach, reconciliation_break and broker_disconnected are left out: the
+      #   STATE rules above page for them and hold until resolved; their drills are kept, since drills never reach
+      #   those rules.
+      - uid: qt-paging-alert
+        title: 'Trading alert that pages'
         condition: C
         data:
           - refId: A
@@ -562,7 +573,7 @@ groups:
               format: table
               rawQuery: true
               editorMode: code
-              rawSql: 'SELECT count(*) AS value FROM audit.events WHERE type = ''trading.alert'' AND occurred_at > now() - interval ''3 minutes'' AND payload->''event''->>''severity'' = ''critical'' AND payload->''event''->>''name'' NOT IN (''kill_switch_triggered'', ''realtime_limit_breach'', ''reconciliation_break'', ''broker_disconnected'')'
+              rawSql: 'SELECT payload->''event''->>''name'' AS alert, CASE WHEN coalesce((payload->''event''->>''drill'')::boolean, false) THEN ''yes'' ELSE ''no'' END AS drill, count(*) AS value FROM audit.events WHERE type = ''trading.alert'' AND occurred_at > now() - interval ''3 minutes'' AND payload->''event''->>''name'' IN (''kill_switch_triggered'', ''realtime_limit_breach'', ''reconciliation_break'', ''order_unknown'', ''order_send_failed'', ''broker_disconnected'', ''trading_day_halted'', ''pin_risk'') AND (coalesce((payload->''event''->>''drill'')::boolean, false) OR payload->''event''->>''name'' NOT IN (''kill_switch_triggered'', ''realtime_limit_breach'', ''reconciliation_break'', ''broker_disconnected'')) GROUP BY 1, 2'
           - refId: B
             datasourceUid: __expr__
             model:
@@ -584,7 +595,228 @@ groups:
         execErrState: Error
         for: 0s
         annotations:
-          summary: 'Critical alert from quant-trading'
-          description: '{{ $values.B }} critical trading alert(s) in 3 minutes. The Trading dashboard lists them with their detail (drills are marked).'
+          summary: '{{ if eq $labels.drill "yes" }}DRILL: {{ end }}trading alert {{ $labels.alert }}'
+          description: '{{ $values.B }} event(s) in 3 minutes. Detail on the Trading dashboard; procedure in quant-trading docs/incident.md.'
         labels:
           severity: critical
+          page: 'yes'
+
+      # Why this threshold: Each warning or critical trading.alert the catalog marks page=no (every name not in the list above), within
+      #   3 minutes. Routed to the low-priority ntfy (label page=no, alerts/policies.yml): read at the next review, it
+      #   wakes nobody. Info alerts (broker_reconnected) are not sent at all: they would arrive every night after the
+      #   Gateway reset; the dashboard lists them. Drills are sent and marked, like real ones.
+      - uid: qt-notice-alert
+        title: 'Trading alert that does not page'
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: qm-audit
+            model:
+              refId: A
+              datasource: {type: grafana-postgresql-datasource, uid: qm-audit}
+              format: table
+              rawQuery: true
+              editorMode: code
+              rawSql: 'SELECT payload->''event''->>''name'' AS alert, CASE WHEN coalesce((payload->''event''->>''drill'')::boolean, false) THEN ''yes'' ELSE ''no'' END AS drill, count(*) AS value FROM audit.events WHERE type = ''trading.alert'' AND occurred_at > now() - interval ''3 minutes'' AND payload->''event''->>''name'' NOT IN (''kill_switch_triggered'', ''realtime_limit_breach'', ''reconciliation_break'', ''order_unknown'', ''order_send_failed'', ''broker_disconnected'', ''trading_day_halted'', ''pin_risk'') AND payload->''event''->>''severity'' IN (''warning'', ''critical'') GROUP BY 1, 2'
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+              settings: {mode: replaceNN, replaceWithValue: 0}
+              datasource: {type: __expr__, uid: __expr__}
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions: [{evaluator: {type: gt, params: [0]}}]
+              datasource: {type: __expr__, uid: __expr__}
+        noDataState: OK
+        execErrState: Error
+        for: 0s
+        annotations:
+          summary: '{{ if eq $labels.drill "yes" }}DRILL: {{ end }}trading notice {{ $labels.alert }}'
+          description: '{{ $values.B }} event(s) in 3 minutes. Detail on the Trading dashboard.'
+        labels:
+          severity: warning
+          page: 'no'
+
+      # Why this threshold: qt_orders_unknown > 0 for 5 minutes. The order_unknown event already paged when it happened (qt-paging-
+      #   alert); this is the reminder that the state did not resolve: the next reconnection normally settles an
+      #   unknown order within a minute or two, and no new order passes meanwhile.
+      - uid: qt-orders-unknown
+        title: 'Order of unknown fate for more than 5 minutes'
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 300, to: 0}
+            datasourceUid: prometheus
+            model:
+              refId: A
+              expr: 'max(qt_orders_unknown)'
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+              settings: {mode: replaceNN, replaceWithValue: 0}
+              datasource: {type: __expr__, uid: __expr__}
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions: [{evaluator: {type: gt, params: [0]}}]
+              datasource: {type: __expr__, uid: __expr__}
+        noDataState: OK
+        execErrState: Error
+        for: 5m
+        annotations:
+          summary: 'Order still of unknown fate'
+          description: '{{ $values.B }} order(s) of unknown fate for over 5 minutes; no new order passes. Find it in TWS by its orderRef (quant-trading docs/incident.md#unknown-order).'
+        labels:
+          severity: critical
+          page: 'yes'
+
+      # Why this threshold: The oldest unpublished audit event is older than 10 minutes. The relay runs every minute and a publish takes
+      #   seconds, so 10 minutes is ten missed relays; a platform restart (a deploy, about 2 minutes) stays under it.
+      #   Critical: while the outbox does not publish, every trading alert above is blind.
+      - uid: qt-outbox-backlog
+        title: 'Trading audit outbox not publishing'
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 300, to: 0}
+            datasourceUid: prometheus
+            model:
+              refId: A
+              expr: 'max(qt_outbox_oldest_pending_seconds)'
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+              settings: {mode: replaceNN, replaceWithValue: 0}
+              datasource: {type: __expr__, uid: __expr__}
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions: [{evaluator: {type: gt, params: [600]}}]
+              datasource: {type: __expr__, uid: __expr__}
+        noDataState: OK
+        execErrState: Error
+        for: 0s
+        annotations:
+          summary: 'Trading audit events are not reaching the platform'
+          description: 'The oldest unpublished audit event is {{ if $values.B.Value }}{{ humanizeDuration $values.B.Value }}{{ else }}an unknown time{{ end }} old. Check the qt-outbox-relay timer and Kafka.'
+        labels:
+          severity: critical
+          page: 'yes'
+
+      # Why this threshold: qt_last_reconciliation_age_seconds over 96 hours. quant-trading reconciles at the opening and the end of
+      #   each trading day, and the next day from the statement. The longest normal gap is a long weekend: Friday end
+      #   of day to Monday opening is about 65 hours, and a Thursday holiday before a weekend about 89. 96 hours fires
+      #   only when a trading day passed without any reconciliation, which trading_day_halted normally reports first,
+      #   so this is a backstop: a warning, page=no.
+      - uid: qt-reconciliation-stale
+        title: 'No trading reconciliation for 4 days'
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 300, to: 0}
+            datasourceUid: prometheus
+            model:
+              refId: A
+              expr: 'max(qt_last_reconciliation_age_seconds)'
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+              settings: {mode: replaceNN, replaceWithValue: 0}
+              datasource: {type: __expr__, uid: __expr__}
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions: [{evaluator: {type: gt, params: [345600]}}]
+              datasource: {type: __expr__, uid: __expr__}
+        noDataState: OK
+        execErrState: Error
+        for: 0s
+        annotations:
+          summary: 'No reconciliation for over 4 days'
+          description: 'The last reconciliation is {{ if $values.B.Value }}{{ humanizeDuration $values.B.Value }}{{ else }}an unknown time{{ end }} old. See quant-trading docs/incident.md#reconciliation.'
+        labels:
+          severity: warning
+          page: 'no'
+
+      # Why this threshold: quant_trading.prom not rewritten for 5 minutes (the timer writes it every minute), or unreadable
+      #   (node_textfile_scrape_error, counted as a huge age). Then qt-orders-unknown and qt-outbox-backlog read old
+      #   values: they are blind. Critical for that reason. No series at all (quant-trading not installed, or the file
+      #   never written) is OK, not alerting: the platform runs before the service exists.
+      - uid: qt-metrics-stale
+        title: 'quant-trading metrics are stale'
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 300, to: 0}
+            datasourceUid: prometheus
+            model:
+              refId: A
+              expr: 'max(time() - node_textfile_mtime_seconds{file=~".*/quant_trading\\.prom"}) + 1e9 * max(node_textfile_scrape_error)'
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+              settings: {mode: replaceNN, replaceWithValue: 0}
+              datasource: {type: __expr__, uid: __expr__}
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions: [{evaluator: {type: gt, params: [300]}}]
+              datasource: {type: __expr__, uid: __expr__}
+        noDataState: OK
+        execErrState: Error
+        for: 0s
+        annotations:
+          summary: 'quant-trading metrics are stale'
+          description: 'quant_trading.prom was last written {{ if $values.B.Value }}{{ humanizeDuration $values.B.Value }}{{ else }}an unknown time{{ end }} ago (or cannot be read). Check the qt-metrics timer.'
+        labels:
+          severity: critical
+          page: 'yes'

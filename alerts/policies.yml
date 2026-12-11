@@ -1,4 +1,6 @@
-# One route: everything goes to the `quant-platform` contact point, grouped by alert.
+# Default route: the `quant-platform` contact point (ntfy, priority 4), grouped by alert.
+# One child route: an alert labelled page="no" goes to `quant-platform-low` (priority 2),
+# the catalog's "does not wake anyone" (ADR-021). Everything else pages as before.
 # repeat_interval: a still-firing alert reminds every 4 hours, not every minute.
 apiVersion: 1
 
@@ -9,3 +11,7 @@ policies:
     group_wait: 10s
     group_interval: 1m
     repeat_interval: 4h
+    routes:
+      - receiver: quant-platform-low
+        object_matchers:
+          - ['page', '=', 'no']

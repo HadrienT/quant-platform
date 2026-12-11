@@ -25,3 +25,20 @@ contactPoints:
             {{ .Annotations.description }}
 
             {{ end }}
+
+  # Same ntfy topic at priority 2 (no sound, no pop-up on the phone): what an operator
+  # reads at the next review, not what wakes them. Selected by the label page="no"
+  # (alerts/policies.yml, ADR-021).
+  - orgId: 1
+    name: quant-platform-low
+    receivers:
+      - uid: qp-webhook-low
+        type: webhook
+        settings:
+          url: ${ALERT_WEBHOOK_LOW_URL}
+          httpMethod: POST
+          message: |-
+            {{ range .Alerts }}{{ .Annotations.summary }}
+            {{ .Annotations.description }}
+
+            {{ end }}

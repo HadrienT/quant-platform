@@ -650,3 +650,73 @@ retention of `audit.events` could not express.
 case of a mistake is keeping too much. One that shortened would need to remove rows from a
 partition, which is exactly the `DELETE` the append-only rule forbids; that is why legal
 retention on a mixed table is always "the longest requirement wins".
+
+---
+
+## ADR-021 — Supervision of quant-trading: its metrics, paging by the catalog's flag, drills
+
+Closes issue #17 (counterpart HadrienT/quant-trading#7, lot T6; producer side: quant-trading
+ADR-023). Extends ADR-020 §7 and corrects two of its rules.
+
+**Context.** quant-trading provides two things and leaves dashboards and alert rules to this
+repository: `trading.alert` events with a catalog that says which alerts page
+(`supervision/catalog.py`), and service metrics `qt_*`, written every minute by `qt metrics`
+to node_exporter's textfile directory on the host (`quant_trading.prom`). Drills
+(`qt drill fire`, `drill: true`) must reach the page like real alerts, be marked as drills,
+and stay out of incident statistics.
+
+**Decision.**
+
+1. **A `node-exporter` service reads only that directory**:
+   `prom/node-exporter:v1.10.2`, every default collector off, `--collector.textfile` on,
+   the host directory `QT_TEXTFILE_DIR` (default `/var/lib/node_exporter/textfile_collector`,
+   quant-trading's path) mounted read-only. Prometheus job `quant-trading` keeps only `qt_*`
+   and `node_textfile_*`. The host's own metrics are not collected: they are not this
+   platform's business. Labels are bounded (account, kind, alert, severity, step, currency).
+2. **Paging follows the catalog's `page` flag, through a label.** Every trading rule carries
+   `page: "yes"` or `page: "no"`. `alerts/policies.yml` routes `page="no"` to a second
+   contact point, `quant-platform-low`: the same ntfy topic at priority 2 (no sound). Every
+   other alert pages as before. The event carries no `page` field, so the rules mirror the
+   catalog's list of paging alerts (eight names, as of quant-trading 5495c6e). A new paging
+   alert there is a change of `qt-paging-alert` here.
+3. **Event rules, one alert instance per `(alert, drill)`**: the query returns one row per
+   alert name and drill flag, which Grafana turns into labelled instances.
+   - `qt-paging-alert`: the catalog's paging alerts, within 3 minutes.
+   - `qt-notice-alert`: the others of severity warning or critical, routed low. Info
+     (`broker_reconnected`) is not sent; it would arrive after every nightly Gateway reset.
+   - The summary starts with `DRILL:` for an exercise.
+4. **Drills correct two rules of ADR-020.**
+   - The broker state rule now ignores drills: a drilled disconnection is never followed by a
+     reconnection, so it would have held the state for good.
+   - The real `kill_switch_triggered`, `realtime_limit_breach`, `reconciliation_break` and
+     `broker_disconnected` are left to the state rules (no double page). Their drills page
+     through `qt-paging-alert`, since a drill never touches the kill switch or the
+     reconciliation. Before, a drill of these four paged nothing.
+   - Dashboard counts of incidents exclude drills; drills have their own count.
+5. **Metric rules and their thresholds** (each justified in `alerts/rules.yml`):
+
+   | Rule | Condition | Severity, page |
+   |---|---|---|
+   | `qt-orders-unknown` | `qt_orders_unknown > 0` for 5 min | critical, yes. The event already paged; this is "still unresolved" |
+   | `qt-outbox-backlog` | oldest pending audit event > 10 min (relay every minute) | critical, yes. Every trading alert is blind meanwhile |
+   | `qt-reconciliation-stale` | last reconciliation > 96 h (a long weekend is about 89 h) | warning, no. Backstop to `trading_day_halted` |
+   | `qt-metrics-stale` | `quant_trading.prom` not rewritten for 5 min, or unreadable | critical, yes. The two metric rules above would read old values |
+
+   The kill switch and reconciliation breaks keep their audit-trail rules (ADR-020); the
+   matching gauges are shown, not alerted on twice. "No data" is OK on every metric rule:
+   the platform runs before quant-trading is installed.
+
+**Rejected.**
+- *A full node_exporter on the host (systemd)*: a host install outside "everything is code"
+  here, and host metrics nobody asked for.
+- *Asking the producer to add `page` to the payload now*: the cleaner contract, and the way
+  to retire the mirrored list. It is a payload change, which belongs to quant-trading, so it
+  is suggested there rather than decided here.
+- *Leaving drills out of the page*: T6 is done only when each alert has reached the operator
+  once.
+
+**Learning note.** An alert built on an *event* says "this happened" and resolves by itself
+when the window passes. One built on a *state* says "this is still true" and resolves only
+when the world changes. A trading desk needs both for the same incident: the page when the
+order went unknown, and the reminder while it stays unknown. Each must be clear about which
+of the two it is, or the operator gets two pages for one fact, or none for a drill.

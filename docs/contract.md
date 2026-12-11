@@ -180,3 +180,18 @@ encodé en Avro, dans le cadrage standard de Confluent :
   identifiant de schéma inconnu est **permanent** (DLQ).
 - URL du registre depuis un conteneur du réseau `dataplatform` :
   `http://schema-registry:8080/apis/ccompat/v7` (API compatible Confluent).
+
+## 6. quant-trading's service metrics (ADR-021)
+
+Besides its events, `quant-trading` provides a Prometheus text file, rewritten atomically
+every minute by `qt metrics`: `${QT_TEXTFILE_DIR}/quant_trading.prom` (default
+`/var/lib/node_exporter/textfile_collector`). The series are gauges named `qt_*`, with bounded
+labels: `account`, `kind`, `alert`, `severity`, `step`, `currency`. The platform reads the
+file through its `node-exporter` (read-only) and alerts on `qt_orders_unknown`,
+`qt_outbox_oldest_pending_seconds`, `qt_last_reconciliation_age_seconds` and the file's age.
+Renaming one of these series is a change of this contract.
+
+`trading.alert` events page according to quant-trading's catalog (`page` flag): the platform
+mirrors its list of paging alert names in `qt-paging-alert` (`alerts/rules.yml`). A drill
+(`payload.event.drill = true`) pages like a real alert and is marked `DRILL:`.
+
