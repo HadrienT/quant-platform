@@ -2,7 +2,8 @@
 # scripts/topics.sh (compose service `topics-init`, runs on every `up`).
 #
 # One topic per flat mapping on a single line — scripts/topics.sh parses exactly
-# that shape, so keep it. Convention: qm.<domain>.<subject>.v<N>. A breaking
+# that shape, so keep it. Convention: qm.<domain>.<subject>.v<N>; `qm` is the
+# platform's namespace, not one producer's (ADR-020). A breaking
 # change of a payload is a NEW topic (…v2), never a mutation of …v1.
 #
 # Partitions: 3 on the keyed topics and 1 elsewhere is a LEARNING choice, not a
@@ -23,6 +24,18 @@ topics:
   - { name: qm.audit.backtest.v1, partitions: 3, retention_ms: 7776000000, cleanup_policy: delete }
   # key: username — admin actions (site pages); rare, so one partition (total order).
   - { name: qm.audit.admin.v1, partitions: 1, retention_ms: 7776000000, cleanup_policy: delete }
+  # quant-trading (ADR-020): one topic per audit type. key: the account — one account's
+  # events of one type stay in order (an order's life, a sequence of executions). 3
+  # partitions now because raising the count later moves keys between partitions and
+  # breaks that order during the change; with one paper account, two stay idle.
+  - { name: qm.trading.decision.v1, partitions: 3, retention_ms: 7776000000, cleanup_policy: delete }
+  - { name: qm.trading.order.v1, partitions: 3, retention_ms: 7776000000, cleanup_policy: delete }
+  - { name: qm.trading.execution.v1, partitions: 3, retention_ms: 7776000000, cleanup_policy: delete }
+  - { name: qm.trading.reconciliation.v1, partitions: 3, retention_ms: 7776000000, cleanup_policy: delete }
+  - { name: qm.trading.risk.v1, partitions: 3, retention_ms: 7776000000, cleanup_policy: delete }
+  - { name: qm.trading.kill_switch.v1, partitions: 3, retention_ms: 7776000000, cleanup_policy: delete }
+  - { name: qm.trading.book.v1, partitions: 3, retention_ms: 7776000000, cleanup_policy: delete }
+  - { name: qm.trading.alert.v1, partitions: 3, retention_ms: 7776000000, cleanup_policy: delete }
   # key: kind
   - { name: qm.dataquality.fallback.v1, partitions: 1, retention_ms: 7776000000, cleanup_policy: delete }
   # key: route — bulky, little audit value, hence 14 days.

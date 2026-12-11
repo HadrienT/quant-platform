@@ -83,3 +83,39 @@ def test_envelope_violations_name_the_field(overrides, fragment):
 def test_impossible_calendar_date_is_rejected():
     with pytest.raises(EnvelopeError):
         parse_envelope(encode(occurred_at="2026-13-45T00:00:00Z"))
+
+
+def test_a_quant_trading_envelope_is_accepted():
+    # As quant-trading's outbox writes it (quant-trading src/quant_trading/audit/
+    # envelope.py, a drill alert from its spool on 2026-12-11): no request, no trace,
+    # no lib_build, the operator as username, microsecond timestamps (ADR-020).
+    raw = json.dumps(
+        {
+            "event_id": "01a2664e-b35b-745d-8bd8-fb59543d4d5f",
+            "occurred_at": "2026-12-11T18:12:43.483548Z",
+            "payload": {
+                "account": "DU0000000",
+                "book_event_type": "alert.raised",
+                "event": {
+                    "detail": "DRILL by drill-test: pin risk.",
+                    "drill": True,
+                    "event_id": "01a2664e-b35b-745d-8bd8-fb59543d4d5f",
+                    "name": "pin_risk",
+                    "occurred_at": "2026-12-11T18:12:43.483548Z",
+                    "severity": "critical",
+                },
+                "mode": "paper",
+            },
+            "producer": {"git_sha": "831004c", "service": "quant-trading"},
+            "request_id": None,
+            "trace_id": None,
+            "type": "trading.alert",
+            "username": "drill-test",
+            "version": 1,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode()
+    env = parse_envelope(raw)
+    assert env.type == "trading.alert" and env.request_id is None
+    assert env.occurred_at.microsecond == 483548

@@ -360,3 +360,188 @@ groups:
           description: '{{ $values.B }} message(s) rejected in 15 minutes. Inspect qm.dlq.v1 (headers dlq.error) in AKHQ.'
         labels:
           severity: warning
+
+  # quant-trading (ADR-020, issue #16): read from the audit trail, not from its metrics,
+  # so the alert rests on the same records as the post-mortem. Its own catalog
+  # (quant-trading src/quant_trading/supervision/catalog.py) says which alert pages.
+  - orgId: 1
+    name: quant-trading
+    folder: Quant trading
+    interval: 30s
+    rules:
+
+      # Why this threshold: A STATE, not an event count: the number of accounts whose latest kill switch event is a
+      #   trigger. It fires as soon as quant-trading audits the trigger and stays firing until the switch is re-armed
+      #   (manually, with a written reason, quant-trading ADR-007). Zero tolerance: a triggered switch means every order
+      #   was cancelled. Index (type, occurred_at) keeps the query cheap.
+      - uid: qt-kill-switch
+        title: Trading kill switch triggered
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: qm-audit
+            model:
+              refId: A
+              datasource: {type: grafana-postgresql-datasource, uid: qm-audit}
+              format: table
+              rawQuery: true
+              editorMode: code
+              rawSql: 'SELECT count(*) AS value FROM (SELECT DISTINCT ON (payload->>''account'') payload->>''book_event_type'' AS last FROM audit.events WHERE type = ''trading.kill_switch'' ORDER BY payload->>''account'', occurred_at DESC) s WHERE last = ''kill_switch.triggered'''
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+              settings: {mode: replaceNN, replaceWithValue: 0}
+              datasource: {type: __expr__, uid: __expr__}
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions: [{evaluator: {type: gt, params: [0]}}]
+              datasource: {type: __expr__, uid: __expr__}
+        noDataState: OK
+        execErrState: Error
+        for: 0s
+        annotations:
+          summary: 'Trading kill switch is triggered'
+          description: '{{ $values.B }} account(s) halted by the kill switch. Read the reason on the Trading dashboard; re-arm only once the cause is understood (quant-trading docs/incident.md#kill-switch).'
+        labels:
+          severity: critical
+
+      # Why this threshold: A STATE: accounts whose latest reconciliation is not clean. The book and the broker
+      #   disagree and quant-trading halts trading until it is explained (its principle 6), so any break is critical and
+      #   the alert holds until a clean reconciliation is audited.
+      - uid: qt-reconciliation-break
+        title: Trading reconciliation break
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: qm-audit
+            model:
+              refId: A
+              datasource: {type: grafana-postgresql-datasource, uid: qm-audit}
+              format: table
+              rawQuery: true
+              editorMode: code
+              rawSql: 'SELECT count(*) AS value FROM (SELECT DISTINCT ON (payload->>''account'') payload->''event''->>''clean'' AS clean FROM audit.events WHERE type = ''trading.reconciliation'' ORDER BY payload->>''account'', occurred_at DESC) s WHERE clean = ''false'''
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+              settings: {mode: replaceNN, replaceWithValue: 0}
+              datasource: {type: __expr__, uid: __expr__}
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions: [{evaluator: {type: gt, params: [0]}}]
+              datasource: {type: __expr__, uid: __expr__}
+        noDataState: OK
+        execErrState: Error
+        for: 0s
+        annotations:
+          summary: 'Book and broker disagree'
+          description: '{{ $values.B }} account(s) with an unexplained reconciliation break; trading is halted. See the Trading dashboard (quant-trading docs/incident.md#reconciliation).'
+        labels:
+          severity: critical
+
+      # Why this threshold: Accounts whose latest broker_disconnected / broker_reconnected alert is a disconnection
+      #   older than 5 minutes. The IB Gateway drops and restores its session by itself around its nightly reset and on
+      #   network blips; a reconnection within 5 minutes needs nobody. Past that the session will not come back alone
+      #   (weekly login, two- factor) and nothing can be sent. Drills count: an exercise must fire the real alert.
+      - uid: qt-broker-disconnected
+        title: Broker disconnected for more than 5 minutes
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: qm-audit
+            model:
+              refId: A
+              datasource: {type: grafana-postgresql-datasource, uid: qm-audit}
+              format: table
+              rawQuery: true
+              editorMode: code
+              rawSql: 'SELECT count(*) AS value FROM (SELECT DISTINCT ON (payload->>''account'') payload->''event''->>''name'' AS last, occurred_at FROM audit.events WHERE type = ''trading.alert'' AND payload->''event''->>''name'' IN (''broker_disconnected'', ''broker_reconnected'') ORDER BY payload->>''account'', occurred_at DESC) s WHERE last = ''broker_disconnected'' AND occurred_at < now() - interval ''5 minutes'''
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+              settings: {mode: replaceNN, replaceWithValue: 0}
+              datasource: {type: __expr__, uid: __expr__}
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions: [{evaluator: {type: gt, params: [0]}}]
+              datasource: {type: __expr__, uid: __expr__}
+        noDataState: OK
+        execErrState: Error
+        for: 0s
+        annotations:
+          summary: 'Broker session lost for over 5 minutes'
+          description: '{{ $values.B }} account(s) without a broker session for more than 5 minutes: nothing is sent. Check the IB Gateway (quant-trading docs/incident.md#broker).'
+        labels:
+          severity: critical
+
+      # Why this threshold: Any critical trading.alert in the last 3 minutes (unknown order, failed send, halted
+      #   trading day…): quant- trading's catalog marks these as waking someone. The three alerts above already cover
+      #   kill_switch_triggered, realtime_limit_breach (it triggers the switch), reconciliation_break and
+      #   broker_disconnected, so they are left out to page once, not twice. 3 minutes = 6 evaluations: one event cannot
+      #   fall between two. Drills (payload.event.drill) are included on purpose.
+      - uid: qt-critical-alert
+        title: Critical trading alert
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: qm-audit
+            model:
+              refId: A
+              datasource: {type: grafana-postgresql-datasource, uid: qm-audit}
+              format: table
+              rawQuery: true
+              editorMode: code
+              rawSql: 'SELECT count(*) AS value FROM audit.events WHERE type = ''trading.alert'' AND occurred_at > now() - interval ''3 minutes'' AND payload->''event''->>''severity'' = ''critical'' AND payload->''event''->>''name'' NOT IN (''kill_switch_triggered'', ''realtime_limit_breach'', ''reconciliation_break'', ''broker_disconnected'')'
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+              settings: {mode: replaceNN, replaceWithValue: 0}
+              datasource: {type: __expr__, uid: __expr__}
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions: [{evaluator: {type: gt, params: [0]}}]
+              datasource: {type: __expr__, uid: __expr__}
+        noDataState: OK
+        execErrState: Error
+        for: 0s
+        annotations:
+          summary: 'Critical alert from quant-trading'
+          description: '{{ $values.B }} critical trading alert(s) in 3 minutes. The Trading dashboard lists them with their detail (drills are marked).'
+        labels:
+          severity: critical

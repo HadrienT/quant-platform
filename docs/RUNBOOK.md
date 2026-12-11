@@ -114,6 +114,9 @@ une migration déjà appliquée est refusé** : ajouter un nouveau fichier.
 (12 par défaut). Aperçu sans rien supprimer : `AUDIT_DRY_RUN=1 docker compose run --rm
 audit-migrate maintain`. Limite connue : la rétention porte sur des mois entiers, tous types
 confondus (ADR-011 §5).
+Since migration `0007` (ADR-020), a partition holding `trading.*` events is kept 60 months,
+whole: the maintenance prints `partition held: <name> (trading.%, until <date>)` for each one.
+The policies are in `audit.retention_policy`; changing one is a new migration.
 
 Si un avertissement dit qu'une partition ne peut pas être créée parce que `DEFAULT` contient
 déjà ses événements : `SELECT * FROM audit.v_default_partition_events`. Un événement daté

@@ -89,6 +89,34 @@ expect_grep "the expired partition was dropped" "dry_run=false): events_y2023m01
 expect "the 7 current partitions and DEFAULT remain" "$(admin -c "SELECT count(*) FROM pg_inherits WHERE inhparent = 'audit.events'::regclass")" "8"
 expect "the table is gone (no row-by-row DELETE involved)" "$(admin -c "SELECT to_regclass('audit.events_y2023m01') IS NULL")" "t"
 
+echo "4b. A per-type policy holds a whole partition past the global window (0007, ADR-020)"
+mkpart() { owner -c "CREATE TABLE audit.$1 PARTITION OF audit.events FOR VALUES FROM ('$2-01 00:00:00+00') TO ('$3-01 00:00:00+00')" >/dev/null; }
+old_ev() { admin -c "INSERT INTO audit.events (event_id, type, version, occurred_at, producer, payload, src_topic, src_part, src_offset) VALUES (gen_random_uuid(), '$1', 1, '$2 12:00:00+00', '{}', '{}', 't', 0, 0)" >/dev/null; }
+# 24 months ago: past the 12-month window, inside trading's 60. 72 months ago: past both.
+recent="$(admin -c "SELECT to_char(date_trunc('month', now()) - interval '24 months', 'YYYY-MM')")"
+recent_end="$(admin -c "SELECT to_char(date_trunc('month', now()) - interval '23 months', 'YYYY-MM')")"
+ancient="$(admin -c "SELECT to_char(date_trunc('month', now()) - interval '72 months', 'YYYY-MM')")"
+ancient_end="$(admin -c "SELECT to_char(date_trunc('month', now()) - interval '71 months', 'YYYY-MM')")"
+p_held="events_y${recent/-/m}"
+p_old="events_y${ancient/-/m}"
+p_plain="events_y2023m02"
+mkpart "$p_held" "$recent" "$recent_end"
+mkpart "$p_old" "$ancient" "$ancient_end"
+mkpart "$p_plain" 2023-02 2023-03
+old_ev trading.order "$recent-10"
+old_ev http.access "$recent-10"
+old_ev trading.order "$ancient-10"
+old_ev http.access 2023-02-10
+out="$(DRY_RUN=1 migrate maintain)"
+expect_grep "the maintenance names the held partition and its policy" "partition held: $p_held (trading.%" "$out"
+out="$(migrate maintain)"
+expect "a partition with a trading event inside 60 months is kept, other types with it" "$(admin -c "SELECT count(*) FROM audit.$p_held")" "2"
+expect "past the trading window it is dropped too" "$(admin -c "SELECT to_regclass('audit.$p_old') IS NULL")" "t"
+expect "a partition without trading events keeps the global window" "$(admin -c "SELECT to_regclass('audit.$p_plain') IS NULL")" "t"
+expect "the reader can read the policy" "$(docker exec -i -e PGPASSWORD=r "$DB" psql -h 127.0.0.1 -U audit_reader -d qm_audit -X -At -c "SELECT months FROM audit.retention_policy WHERE type_pattern = 'trading.%'")" "60"
+owner -c "ALTER TABLE audit.events DETACH PARTITION audit.$p_held" >/dev/null
+owner -c "DROP TABLE audit.$p_held" >/dev/null
+
 echo "5. A month that DEFAULT already holds cannot get its partition: warn, do not fail"
 admin -c "INSERT INTO audit.events (event_id, type, version, occurred_at, producer, payload, src_topic, src_part, src_offset) VALUES (gen_random_uuid(), 'test.future', 1, (date_trunc('month', now()) + interval '5 months' + interval '3 days'), '{}', '{}', 't', 0, 0)" >/dev/null
 expect "the event is visible in v_default_partition_events" "$(admin -c "SELECT count(*) FROM audit.v_default_partition_events")" "1"

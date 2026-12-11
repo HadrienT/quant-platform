@@ -33,6 +33,7 @@ producer payloads are in ADR-011 §6, to be confirmed on the `quant-modeling` si
 |---|---|
 | `~/quant-modeling` | Event **producer** (FastAPI API). Owns the **payload schemas** and the *replay* endpoint. Its Claude session is separate from this one |
 | `~/data-ingest` | **Market data** Postgres (`data-ingest-postgres`). Stays separate from the audit database. Future producer (ingestion freshness events) |
+| `~/quant-trading` | Second event **producer** (execution service, paper trading): `qm.trading.*` topics through a transactional outbox (ADR-020) |
 | `~/AgenticEnv` | Another project on the server; could eventually produce events |
 | Docker network `dataplatform` | **Junction point**: shared external network. Whatever needs to talk connects to it by container name |
 
