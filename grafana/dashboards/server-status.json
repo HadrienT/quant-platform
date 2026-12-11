@@ -1,7 +1,7 @@
 {
   "uid": "qp-server-status",
   "title": "Server status \u2014 is everything up?",
-  "description": "Uptime probes from the platform (issue #5): the public site through the tunnel, the API, the market database, llama-server. Alerts: qp-probe-critical and qp-probe-warning, sent to ntfy.",
+  "description": "Uptime probes from the platform (issue #5): the public site through the tunnel, the API, the market database. Alert: qp-probe-critical, sent to ntfy.",
   "tags": [
     "quant-platform"
   ],

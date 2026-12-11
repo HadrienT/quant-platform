@@ -404,46 +404,6 @@ groups:
         labels:
           severity: critical
 
-      # Why this threshold: Same 2 minutes as the critical probes, for services the site does not need (llama-server, AgenticEnv). A
-      #   warning, not a page. No data is OK here: the critical rule already reports probes that vanished.
-      - uid: qp-probe-warning
-        title: 'Probe failing: auxiliary service'
-        condition: C
-        data:
-          - refId: A
-            relativeTimeRange: {from: 300, to: 0}
-            datasourceUid: prometheus
-            model:
-              refId: A
-              expr: 'probe_success{tier="warning"}'
-              instant: true
-              intervalMs: 1000
-              maxDataPoints: 43200
-          - refId: B
-            datasourceUid: __expr__
-            model:
-              refId: B
-              type: reduce
-              expression: A
-              reducer: last
-              datasource: {type: __expr__, uid: __expr__}
-          - refId: C
-            datasourceUid: __expr__
-            model:
-              refId: C
-              type: threshold
-              expression: B
-              conditions: [{evaluator: {type: lt, params: [1]}}]
-              datasource: {type: __expr__, uid: __expr__}
-        noDataState: OK
-        execErrState: Error
-        for: 2m
-        annotations:
-          summary: 'Down: {{ $labels.probe }}'
-          description: '{{ $labels.instance }} has not answered for over 2 minutes. See the Server status dashboard.'
-        labels:
-          severity: warning
-
   # quant-trading (ADR-020, issue #16): read from the audit trail, not from its metrics,
   # so the alert rests on the same records as the post-mortem. Its own catalog
   # (quant-trading src/quant_trading/supervision/catalog.py) says which alert pages.

@@ -38,8 +38,9 @@ scrape_configs:
   # Prometheus scrapes blackbox:9115/probe?module=…&target=<target>; the relabeling
   # moves the target into that parameter and keeps it as `instance`. Four fixed
   # targets, so `instance` and `probe` stay low-cardinality (principle 8).
-  # `tier` says who must be woken: critical = the site or what pricing needs,
-  # warning = useful but not the site. Every 30 s: the alert waits 2 minutes, so
+  # `tier` says who must be woken: critical = the site or what pricing needs (the
+  # only tier today; a probe of something the site does not need would get its own
+  # tier and rule). Every 30 s: the alert waits 2 minutes, so
   # four failed probes in a row, never one blip.
   - job_name: probe-http
     metrics_path: /probe
@@ -54,10 +55,6 @@ scrape_configs:
       # The API on the shared network: if this is up and the public one is down, the tunnel is the fault.
       - targets: [http://quant-modeling:8080/health]
         labels: {probe: api-internal, tier: critical}
-      # llama-server (AgenticEnv) through its socket-activated bridge on the docker0 gateway:
-      # the same path the sandboxes use.
-      - targets: [http://172.17.0.1:8001/health]
-        labels: {probe: llama-server, tier: warning}
     relabel_configs: &probe_relabel
       - source_labels: [__address__]
         target_label: __param_target

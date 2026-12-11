@@ -354,14 +354,13 @@ from `blackbox` (every 30 s):
 | `site-public` | `https://tramonihadrien.com/health`: DNS, Cloudflare, tunnel, API | critical |
 | `api-internal` | `quant-modeling:8080/health` on `dataplatform` | critical |
 | `market-db` | `data-ingest-postgres:5432`, TCP connect | critical |
-| `llama-server` | `172.17.0.1:8001/health`, the AgenticEnv bridge | warning |
 
-Alerts `qp-probe-critical` / `qp-probe-warning` fire after 2 minutes down and go to ntfy
+Alert `qp-probe-critical` fires after 2 minutes down and go to ntfy
 (§8). Reading it: `site-public` down with `api-internal` up means the tunnel or Cloudflare;
 both down means the API. Adding a probe is an edit of `prometheus/prometheus.yml` (jobs
 `probe-*`), not of the dashboard. **Known limit**: if the platform itself is down, this
 board is down with it; then `scripts/status.sh` in `quant-modeling` is the fallback.
-Uptime Kuma was rejected: it is configured by hand in its UI (principle 7) and would
+The local LLM (`llama-server`, AgenticEnv) is not probed: it is no longer used. Uptime Kuma was rejected: it is configured by hand in its UI (principle 7) and would
 duplicate the Grafana alerts.
 
 ```bash

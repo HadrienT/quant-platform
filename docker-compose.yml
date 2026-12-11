@@ -462,7 +462,7 @@ services:
       - default
 
   # Probes "seen from the platform, does it answer?" (issue #5): the public site through
-  # the tunnel, the API, the market database, llama-server. Prometheus scrapes it with
+  # the tunnel, the API, the market database. Prometheus scrapes it with
   # the target as a parameter (jobs probe-* in prometheus/prometheus.yml). On
   # `dataplatform` to reach the other projects by name; no port published.
   blackbox:
