@@ -1,0 +1,24 @@
+# Probe modules for blackbox_exporter (issue #5). Prometheus says WHAT to probe
+# (prometheus/prometheus.yml, jobs probe-*); this file says HOW.
+#
+# A probe answers one question: "seen from the platform, does it answer?". It does
+# not replace each service's own healthcheck; it catches what those cannot see,
+# such as a container healthy behind a broken tunnel, or a host service down.
+modules:
+  # HTTP GET, success = a 2xx within the timeout. Redirects are followed (the public
+  # path goes through Cloudflare). IPv4 first: the Docker networks have no IPv6.
+  http_2xx:
+    prober: http
+    timeout: 5s
+    http:
+      preferred_ip_protocol: ip4
+      valid_status_codes: []   # empty = any 2xx
+      follow_redirects: true
+
+  # TCP connect only: the port accepts a connection. Enough for Postgres, where an
+  # HTTP check is impossible and a login would need credentials the probe must not hold.
+  tcp_connect:
+    prober: tcp
+    timeout: 5s
+    tcp:
+      preferred_ip_protocol: ip4

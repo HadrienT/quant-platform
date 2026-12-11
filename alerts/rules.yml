@@ -141,7 +141,7 @@ groups:
         for: 5m
         annotations:
           summary: 'API server error ratio above 5%'
-          description: '5xx ratio is {{ printf "%.1f" (mul $values.B 100) }}% over 10 minutes. See the API dashboard and the error logs.'
+          description: '5xx ratio is {{ humanizePercentage $values.B.Value }} over 10 minutes. See the API dashboard and the error logs.'
         labels:
           severity: critical
 
@@ -358,6 +358,89 @@ groups:
         annotations:
           summary: 'The audit sink dead-lettered messages'
           description: '{{ $values.B }} message(s) rejected in 15 minutes. Inspect qm.dlq.v1 (headers dlq.error) in AKHQ.'
+        labels:
+          severity: warning
+
+      # Why this threshold: A probe of tier critical (public site, API, market database) failing for 2 minutes, i.e. four probes in a
+      #   row at 30 s: a single lost packet or a deploy's restart never pages, a real outage pages within about 2.5
+      #   minutes. One alert per probe (the series keep their `probe` label). No data at all means the probes
+      #   themselves stopped (blackbox down, scrape broken): that is alerting too, since the outage it was built for
+      #   (25/09/2026, nothing signalled) would then go unseen again.
+      - uid: qp-probe-critical
+        title: 'Probe failing: site or what it needs'
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 300, to: 0}
+            datasourceUid: prometheus
+            model:
+              refId: A
+              expr: 'probe_success{tier="critical"}'
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+              datasource: {type: __expr__, uid: __expr__}
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions: [{evaluator: {type: lt, params: [1]}}]
+              datasource: {type: __expr__, uid: __expr__}
+        noDataState: Alerting
+        execErrState: Error
+        for: 2m
+        annotations:
+          summary: 'Down: {{ $labels.probe }}'
+          description: '{{ $labels.instance }} has not answered for over 2 minutes. If site-public is down and api-internal is up, the tunnel is the fault. See the Server status dashboard.'
+        labels:
+          severity: critical
+
+      # Why this threshold: Same 2 minutes as the critical probes, for services the site does not need (llama-server, AgenticEnv). A
+      #   warning, not a page. No data is OK here: the critical rule already reports probes that vanished.
+      - uid: qp-probe-warning
+        title: 'Probe failing: auxiliary service'
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 300, to: 0}
+            datasourceUid: prometheus
+            model:
+              refId: A
+              expr: 'probe_success{tier="warning"}'
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+              datasource: {type: __expr__, uid: __expr__}
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions: [{evaluator: {type: lt, params: [1]}}]
+              datasource: {type: __expr__, uid: __expr__}
+        noDataState: OK
+        execErrState: Error
+        for: 2m
+        annotations:
+          summary: 'Down: {{ $labels.probe }}'
+          description: '{{ $labels.instance }} has not answered for over 2 minutes. See the Server status dashboard.'
         labels:
           severity: warning
 
