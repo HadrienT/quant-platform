@@ -74,3 +74,20 @@ scrape_configs:
       - targets: [data-ingest-postgres:5432]
         labels: {probe: market-db, tier: critical}
     relabel_configs: *probe_relabel
+
+  # quant-trading's service metrics (issue #17): node-exporter serves the
+  # quant_trading.prom file that `qt metrics` rewrites every minute, so 30 s is
+  # enough. Only qt_* and node_textfile_* are kept: node_textfile_mtime_seconds
+  # says when the file was last written (alert "metrics stale"). Labels are bounded:
+  # account (one paper account), kind, alert (the catalog's names), severity, step,
+  # currency.
+  - job_name: quant-trading
+    scrape_interval: 30s
+    static_configs:
+      - targets: [node-exporter:9100]
+    label_limit: 30
+    sample_limit: 2000
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: 'qt_.*|node_textfile_.*'
+        action: keep

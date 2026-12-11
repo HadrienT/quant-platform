@@ -346,6 +346,19 @@ Le lab consomme ≈ 2 Go de RAM quand il tourne avec la grappe ; le détruire d�
 
 ## 11. Vérifier la santé
 
+**quant-trading supervision** (issue #17, ADR-021): Trading dashboard (uid `qt-trading`),
+rules of the `quant-trading` group. Notifications go to the same ntfy topic at two
+priorities: **4** (sound) for what pages (catalog `page: yes`), **2** (silent) for the rest
+(`page="no"`, contact point `quant-platform-low`). An exercise arrives as `DRILL: …`.
+
+- The metrics come from `node-exporter`, which reads `QT_TEXTFILE_DIR` read-only. If that
+  directory did not exist at the first `deploy.sh`, Docker created it owned by root; then
+  quant-trading's install must give it to its user:
+  `sudo install -d -o qt -g qt /var/lib/node_exporter/textfile_collector`.
+- "quant-trading metrics are stale": the `qt-metrics` timer stopped (or the file is
+  unreadable). Until it is fixed, "unknown order" and "outbox" alerts read old values.
+- A new paging alert in quant-trading's catalog is added to the list of `qt-paging-alert`.
+
 **Server status dashboard** (Grafana, uid `qp-server-status`, issue #5): one tile per probe,
 from `blackbox` (every 30 s):
 

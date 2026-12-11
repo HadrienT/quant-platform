@@ -492,6 +492,37 @@ services:
       retries: 5
       start_period: 5s
 
+  # quant-trading's service metrics (issue #17, ADR-021). `qt metrics` writes
+  # quant_trading.prom every minute into node_exporter's textfile directory on the
+  # host; this exporter reads ONLY that directory (every default collector off: the
+  # host's own metrics are not this platform's business). Read-only mount. If the
+  # directory does not exist, Docker creates it owned by root: quant-trading's
+  # install gives it to its `qt` user (docs/RUNBOOK.md §11).
+  node-exporter:
+    image: prom/node-exporter:v1.10.2
+    container_name: node-exporter
+    logging: *default-logging
+    restart: unless-stopped
+    # Measured 13 MiB serving a sample quant_trading.prom (2026-12-11, docker stats).
+    mem_limit: 48m
+    cpus: 0.1
+    environment:
+      GOMEMLIMIT: 32MiB
+    command:
+      - --collector.disable-defaults
+      - --collector.textfile
+      - --collector.textfile.directory=/textfile
+    volumes:
+      - ${QT_TEXTFILE_DIR:-/var/lib/node_exporter/textfile_collector}:/textfile:ro
+    networks:
+      - default
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:9100/metrics"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+
   grafana:
     image: grafana/grafana:12.2.0
     container_name: grafana
@@ -515,6 +546,8 @@ services:
       # ntfy topic in NTFY_URL, rendered by ntfy's built-in `grafana` template (ADR-017).
       # NTFY_URL empty (the dev default): alerts fire in Grafana but notify nobody.
       ALERT_WEBHOOK_URL: ${NTFY_URL:-http://alert-channel-not-configured.invalid/}?template=grafana&priority=4&tags=rotating_light
+      # Same topic, low priority (no sound): alerts labelled page="no" (alerts/policies.yml, ADR-021).
+      ALERT_WEBHOOK_LOW_URL: ${NTFY_URL:-http://alert-channel-not-configured.invalid/}?template=grafana&priority=2&tags=information_source
     ports:
       - "127.0.0.1:${QP_GRAFANA_PORT:-3100}:3000"
     volumes:
