@@ -74,6 +74,18 @@ L'unité impose l'**ordre** : la plateforme démarre **avant** l'API
 plateforme échoue ou traîne (au plus 5 minutes), l'API démarre quand même et
 utilise son spool local. Rien ici ne doit devenir un point de défaillance du site.
 
+**Not installed today, and not needed for the boot**: every service carries
+`restart: unless-stopped`, so dockerd restarts the platform at boot on its own. The unit
+is belt-and-braces. It has no `ExecStop` (issue #5): a `docker compose down` at shutdown
+would delete the containers and leave dockerd nothing to restart. It uses `Wants=docker`
+with a bounded `Restart=on-failure`, so a failed first start of docker is retried instead
+of leaving the unit "dependency failed".
+
+**To stop the platform on purpose** (from `~/quant-platform-prod`): `docker compose stop`
+keeps the containers, and they come back at the next boot. `docker compose down` deletes
+them: nothing restarts at boot until the next `deploy.sh`. The site keeps running in both
+cases (the API spools).
+
 ## 5. Base d'audit : sauvegarde, restauration, partitions (lot 02)
 
 **Sauvegarde.** `scripts/backup_audit.sh [DEST]` fait un `pg_dump` (format custom)
@@ -333,6 +345,23 @@ Les exercices et leurs **observations réelles** sont dans [`exercices.md`](exer
 Le lab consomme ≈ 2 Go de RAM quand il tourne avec la grappe ; le détruire dès qu'on a fini.
 
 ## 11. Vérifier la santé
+
+**Server status dashboard** (Grafana, uid `qp-server-status`, issue #5): one tile per probe,
+from `blackbox` (every 30 s):
+
+| Probe | Target | Tier |
+|---|---|---|
+| `site-public` | `https://tramonihadrien.com/health`: DNS, Cloudflare, tunnel, API | critical |
+| `api-internal` | `quant-modeling:8080/health` on `dataplatform` | critical |
+| `market-db` | `data-ingest-postgres:5432`, TCP connect | critical |
+
+Alert `qp-probe-critical` fires after 2 minutes down and go to ntfy
+(§8). Reading it: `site-public` down with `api-internal` up means the tunnel or Cloudflare;
+both down means the API. Adding a probe is an edit of `prometheus/prometheus.yml` (jobs
+`probe-*`), not of the dashboard. **Known limit**: if the platform itself is down, this
+board is down with it; then `scripts/status.sh` in `quant-modeling` is the fallback.
+The local LLM (`llama-server`, AgenticEnv) is not probed: it is no longer used. Uptime Kuma was rejected: it is configured by hand in its UI (principle 7) and would
+duplicate the Grafana alerts.
 
 ```bash
 ./scripts/make.sh                        # (dev) lint + validation + tests

@@ -461,6 +461,37 @@ services:
     networks:
       - default
 
+  # Probes "seen from the platform, does it answer?" (issue #5): the public site through
+  # the tunnel, the API, the market database. Prometheus scrapes it with
+  # the target as a parameter (jobs probe-* in prometheus/prometheus.yml). On
+  # `dataplatform` to reach the other projects by name; no port published.
+  blackbox:
+    image: prom/blackbox-exporter:v0.28.0
+    container_name: blackbox
+    logging: *default-logging
+    labels:
+      # Changes when a mounted config file changes, so compose recreates the service (scripts/config_hash.sh).
+      qp.config-hash: ${QP_HASH_BLACKBOX:-}
+    restart: unless-stopped
+    # Measured 39 MiB after 80 probes in bursts of 4 (2026-12-11, docker stats); real load is 4 probes per 30 s.
+    mem_limit: 96m
+    cpus: 0.25
+    environment:
+      GOMEMLIMIT: 72MiB
+    command:
+      - --config.file=/etc/blackbox/blackbox.yml
+    volumes:
+      - ./blackbox/blackbox.yml:/etc/blackbox/blackbox.yml:ro
+    networks:
+      - default
+      - dataplatform
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:9115/-/healthy"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+
   grafana:
     image: grafana/grafana:12.2.0
     container_name: grafana
