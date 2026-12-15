@@ -720,3 +720,56 @@ when the window passes. One built on a *state* says "this is still true" and res
 when the world changes. A trading desk needs both for the same incident: the page when the
 order went unknown, and the reminder while it stays unknown. Each must be clear about which
 of the two it is, or the operator gets two pages for one fact, or none for a drill.
+
+---
+
+## ADR-022 — `trading.strategy`: quant-trading's strategy registry in the audit trail
+
+Closes issue #22 (counterpart HadrienT/quant-trading#15, producer side its ADR-029; the
+fingerprint is quant-backtest's, HadrienT/quant-backtest#33). Extends ADR-020.
+
+**Context.** quant-trading now keeps a registry of the strategy scripts allowed to trade,
+keyed by their quant-backtest fingerprint, each with a status (`paper` or `suspended`).
+Every change is a book event, written to its outbox like the other `trading.*` events.
+Without a topic, the relay cannot publish them: they wait in the outbox, unacknowledged,
+and `qt-outbox-backlog` (ADR-021) pages.
+
+**Decision.**
+
+1. **A ninth trading topic, `qm.trading.strategy.v1`**, type `trading.strategy`, with the
+   same rules as the eight of ADR-020: key the account, 3 partitions, 90 days in Kafka,
+   60 months in the audit database (the `trading.%` policy of migration `0007` already
+   covers it). Payload, the producer's: `{book_event_type, account, mode, event}`, where
+   `book_event_type` is `strategy.registered` or `strategy.status_changed`.
+2. **Nothing changes in the sink or the database.** The sink's regex already takes every
+   `qm.trading.*` topic, and the test written for ADR-020 checks it against `topics.yml`.
+   This is that test paying off: a new subject is one line in `topics.yml`.
+3. **Dashboard**: a "Strategy registry" table on the Trading dashboard, over the whole
+   history (a registration may be months old): one row per fingerprint, its latest
+   registration, and its status, the latest `strategy.status_changed`, `paper` when there
+   is none.
+4. **No alert.** A suspension is an operator's decision, audited with its reason and
+   operator; it is not an incident. If quant-trading suspends a strategy by itself one day,
+   it raises a `trading.alert`, which the catalog already routes.
+5. `trading.decision` events now carry `event.fingerprint`, the registered script that
+   decided. Nothing to change here: the payload is the producer's and is stored as is.
+
+**Order of deployment**: as in ADR-020 §8, this change first (`topics-init` creates the
+topic at the next `deploy.sh`; the sink subscribes at its next metadata refresh), then
+quant-trading's relay publishes the events waiting in its outbox, with their original
+`occurred_at`.
+
+**Rejected.**
+- *Put registry events on `qm.trading.book.v1`*: they are book events on the producer side,
+  but a different schema and a different reader; one topic per subject (ADR-019, ADR-020).
+- *Key by fingerprint*: the order that matters is a registration before its status changes,
+  for one strategy. Keying by account keeps that as long as a fingerprint is registered on
+  one account, which is the case today; it also keeps the rule of ADR-020 that every trading
+  topic is keyed by account. If a strategy ever runs on several accounts, each account's
+  registry is its own sequence, which is still correct.
+
+**Learning note.** The registry is a small *event-sourced* table: the audit trail holds
+only "registered" and "status changed", and the current state ("which strategies may
+trade now") is computed by taking the latest event per key. That is the same `DISTINCT ON`
+pattern as the kill switch and reconciliation states, and it is why nobody needs `UPDATE`:
+the state is a query over history, not a row that is overwritten.

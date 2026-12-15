@@ -64,6 +64,7 @@ façon idempotente par `scripts/`.
 | `qm.trading.kill_switch.v1` | account | 3 | 90 d | `trading.kill_switch`: trigger and re-arm, with the reason |
 | `qm.trading.book.v1` | account | 3 | 90 d | `trading.book`: cash flow, variation margin, expiry, exercise, assignment, adjustment |
 | `qm.trading.alert.v1` | account | 3 | 90 d | `trading.alert`: an operating alert, real or drill (`payload.event.drill`) |
+| `qm.trading.strategy.v1` | account | 3 | 90 d | `trading.strategy`: the strategy registry, `strategy.registered` or `strategy.status_changed` (`paper` \| `suspended`), keyed by the quant-backtest fingerprint (ADR-022) |
 | `qm.dataquality.fallback.v1` | `kind` | 1 | 90 j | un repli ou une donnée périmée / proxifiée |
 | `qm.http.access.v1` | `route` | 3 | 14 j | une requête HTTP (volumineux, faible valeur d'audit) |
 | `qm.assistant.chat.v1` | `username` | 1 | 30 j | latence, script valide ou non ; **pas le contenu** par défaut |

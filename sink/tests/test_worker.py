@@ -122,6 +122,7 @@ def test_topic_regex_matches_the_contract_and_never_the_dlq():
         "qm.assistant.chat.v1",
         "qm.trading.order.v1",
         "qm.trading.kill_switch.v1",
+        "qm.trading.strategy.v1",
     ]:
         assert rx.match(ok), ok
     for no in [
