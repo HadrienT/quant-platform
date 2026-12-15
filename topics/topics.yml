@@ -36,6 +36,8 @@ topics:
   - { name: qm.trading.kill_switch.v1, partitions: 3, retention_ms: 7776000000, cleanup_policy: delete }
   - { name: qm.trading.book.v1, partitions: 3, retention_ms: 7776000000, cleanup_policy: delete }
   - { name: qm.trading.alert.v1, partitions: 3, retention_ms: 7776000000, cleanup_policy: delete }
+  # The strategy registry (ADR-022): registrations and status changes, keyed by account too.
+  - { name: qm.trading.strategy.v1, partitions: 3, retention_ms: 7776000000, cleanup_policy: delete }
   # key: kind
   - { name: qm.dataquality.fallback.v1, partitions: 1, retention_ms: 7776000000, cleanup_policy: delete }
   # key: route — bulky, little audit value, hence 14 days.

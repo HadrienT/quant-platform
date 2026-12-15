@@ -1326,6 +1326,75 @@
         "w": 24,
         "h": 8
       }
+    },
+    {
+      "type": "table",
+      "title": "Strategy registry (whole history, not the time range)",
+      "description": "Registered strategies (trading.strategy, ADR-022). Status = the latest strategy.status_changed per fingerprint; a fingerprint with none is paper.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "qm-audit"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "qm-audit"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "WITH reg AS (SELECT DISTINCT ON (payload->'event'->>'fingerprint') payload->'event'->>'fingerprint' AS fingerprint, payload->'event'->>'name' AS name, payload->'event'->>'script' AS script, payload->>'account' AS account, payload->'event'->>'quantbacktest_version' AS quantbacktest, payload->'event'->>'operator' AS registered_by, occurred_at AS registered_at FROM audit.events WHERE type = 'trading.strategy' AND payload->>'book_event_type' = 'strategy.registered' ORDER BY payload->'event'->>'fingerprint', occurred_at DESC), st AS (SELECT DISTINCT ON (payload->'event'->>'fingerprint') payload->'event'->>'fingerprint' AS fingerprint, payload->'event'->>'status' AS status, payload->'event'->>'reason' AS reason, payload->'event'->>'operator' AS changed_by, occurred_at AS changed_at FROM audit.events WHERE type = 'trading.strategy' AND payload->>'book_event_type' = 'strategy.status_changed' ORDER BY payload->'event'->>'fingerprint', occurred_at DESC) SELECT reg.name, COALESCE(st.status, 'paper') AS status, reg.account, reg.script, reg.fingerprint, reg.quantbacktest, reg.registered_at, reg.registered_by, st.changed_at, st.reason, st.changed_by FROM reg LEFT JOIN st USING (fingerprint) ORDER BY reg.registered_at DESC",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "status"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "paper": {
+                        "text": "paper",
+                        "color": "green"
+                      },
+                      "suspended": {
+                        "text": "suspended",
+                        "color": "red"
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true
+      },
+      "id": 28,
+      "gridPos": {
+        "x": 0,
+        "y": 55,
+        "w": 24,
+        "h": 8
+      }
     }
   ]
 }
