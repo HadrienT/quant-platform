@@ -412,6 +412,48 @@ groups:
         labels:
           severity: critical
 
+      # Why this threshold: the recorder's own page already waits before it says "late" (15 minutes without a board, 12 hours
+      #   for the trades), so 5 minutes here only cover a restart or a deploy. Not a page: nothing on the site needs it,
+      #   but what is not recorded is lost, hence a warning at the next look and not silence. No data is alerting for the same reason as above.
+      - uid: qp-recorder-late
+        title: 'Market data recorder late'
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 300, to: 0}
+            datasourceUid: prometheus
+            model:
+              refId: A
+              expr: 'probe_success{tier="recorder"}'
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+              datasource: {type: __expr__, uid: __expr__}
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions: [{evaluator: {type: lt, params: [1]}}]
+              datasource: {type: __expr__, uid: __expr__}
+        noDataState: Alerting
+        execErrState: Error
+        for: 5m
+        annotations:
+          summary: 'Not recording: {{ $labels.probe }}'
+          description: 'data-ingest''s recorder is late or does not answer. What it misses cannot be fetched later. See docker logs deribit-recorder and data-ingest docs/deribit.md.'
+        labels:
+          severity: warning
+          page: 'no'
+
   # quant-trading (ADR-020, ADR-021; issues #16, #17). Two sources: the audit trail
   # (what happened, the same records as the post-mortem) and the service's metrics
   # (its state each minute, through node-exporter). The label `page` mirrors the

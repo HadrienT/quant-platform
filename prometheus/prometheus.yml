@@ -36,11 +36,11 @@ scrape_configs:
 
   # Uptime probes through blackbox_exporter (issue #5, "Server status" dashboard).
   # Prometheus scrapes blackbox:9115/probe?module=…&target=<target>; the relabeling
-  # moves the target into that parameter and keeps it as `instance`. Four fixed
+  # moves the target into that parameter and keeps it as `instance`. Six fixed
   # targets, so `instance` and `probe` stay low-cardinality (principle 8).
-  # `tier` says who must be woken: critical = the site or what pricing needs (the
-  # only tier today; a probe of something the site does not need would get its own
-  # tier and rule). Every 30 s: the alert waits 2 minutes, so
+  # `tier` says who must be woken: critical = the site or what pricing needs;
+  # recorder = a recording whose lost hours cannot be had again, but which the site
+  # does not need (alert qp-recorder-late, not a page). Every 30 s: the alert waits 2 minutes, so
   # four failed probes in a row, never one blip.
   - job_name: probe-http
     metrics_path: /probe
@@ -55,6 +55,12 @@ scrape_configs:
       # The API on the shared network: if this is up and the public one is down, the tunnel is the fault.
       - targets: [http://quant-modeling:8080/health]
         labels: {probe: api-internal, tier: critical}
+      # data-ingest's Deribit recorder: 503 when no option board was taken for 15 minutes,
+      # or when the trades of a finished day are late (data-ingest docs/deribit.md).
+      - targets: [http://deribit-recorder:8080/health/boards]
+        labels: {probe: deribit-boards, tier: recorder}
+      - targets: [http://deribit-recorder:8080/health/trades]
+        labels: {probe: deribit-trades, tier: recorder}
     relabel_configs: &probe_relabel
       - source_labels: [__address__]
         target_label: __param_target

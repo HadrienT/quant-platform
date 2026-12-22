@@ -367,9 +367,12 @@ from `blackbox` (every 30 s):
 | `site-public` | `https://tramonihadrien.com/health`: DNS, Cloudflare, tunnel, API | critical |
 | `api-internal` | `quant-modeling:8080/health` on `dataplatform` | critical |
 | `market-db` | `data-ingest-postgres:5432`, TCP connect | critical |
+| `deribit-boards` | `deribit-recorder:8080/health/boards` (data-ingest): an option board in the last 15 minutes | recorder |
+| `deribit-trades` | `deribit-recorder:8080/health/trades` (data-ingest): the trades are up to date | recorder |
 
 Alert `qp-probe-critical` fires after 2 minutes down and go to ntfy
-(§8). Reading it: `site-public` down with `api-internal` up means the tunnel or Cloudflare;
+(§8). Alert `qp-recorder-late` does the same after 5 minutes for the tier `recorder`, at low
+priority (`page: 'no'`): the site does not need them, but what they miss is lost. Reading it: `site-public` down with `api-internal` up means the tunnel or Cloudflare;
 both down means the API. Adding a probe is an edit of `prometheus/prometheus.yml` (jobs
 `probe-*`), not of the dashboard. **Known limit**: if the platform itself is down, this
 board is down with it; then `scripts/status.sh` in `quant-modeling` is the fallback.
