@@ -288,6 +288,48 @@ Setting it up in production (once):
 To rotate a leaked topic: new name, resubscribe, steps 3 and 4. To silence alerts for a
 while, mute the topic in the app; to stop them, empty `NTFY_URL` and redeploy.
 
+### Trial ledger (alert `qp-trial-ledger`, ADR-023)
+
+*Silent until `quant-modeling` emits `backtest.trial`.* The dashboard **Trial
+ledger** (uid `qp-trial-ledger`) lists the findings; the same list in SQL is
+`SELECT * FROM audit.v_trial_ledger_problems ORDER BY evidence_at DESC`. **Nothing is ever
+corrected in the audit database**: a finding is closed by a new event, or it stays as the record of
+what happened.
+
+**The alert does not end by itself** (low priority, a reminder every 4 hours), because a ledger that
+was rewritten and then used looks consistent again and is still wrong. What ends a finding is in
+the last column below; `malformed_event` stops after 7 days. When a finding is understood and
+nothing can close it, **mute it**:
+Grafana, *Alerting → Silences → Create silence*, with the matchers
+`alertname = Trial ledger and audit trail disagree`, `service = …` and `problem = …`, an end date, and
+the explanation as the comment. A silence covers the whole kind for that ledger, **new findings
+included**: note how many there were, give it an end (a month, not a year), and look at the
+dashboard's "With evidence in the last 7 days" meanwhile. Silences live in Grafana's volume, not in
+git: after a `down -v` the alert comes back, which is the safe side.
+
+| `problem` | What was seen | What to do | What closes it |
+|---|---|---|---|
+| `missing_event` | rows with no event between two rows whose hashes do not link | Look at the producer's spool first (API dashboard, "Audit spool depth"): it may still hold them. If not, the event was lost: have `quant-modeling` send the row again (`reason: resent`). Its hash must link on both sides, so a changed row cannot pass for the lost one | the row sent again |
+| `run_cites_unknown_row` | a `backtest.run` cites a row that no event states | The same. The next start of the API states the last row again, which is often the one | the row stated |
+| `ledger_shrunk` | the ledger's last row is older than a row already stated | Rows were removed from the end, or the file was restored from an older backup. Compare with the backup of the data volume. At row 2 with a `missing_event`: the file was emptied or lost, and a new one started at row 1 | the right file put back, at its next statement; or new rows up to the missing one, but then `rewritten_row` or `broken_chain` stays |
+| `rewritten_row` | one row, two contents | A row at or before this one was changed and the chain recomputed; or rows were lost in a restore and their numbers used again; or a second ledger speaks under the same name (volume recreated, development API on production's Kafka) | nothing: mute it |
+| `broken_chain` | a row does not follow the row before it | Rows were removed or changed between the two, or lost in a restore | nothing: mute it |
+| `ledger_altered` | the ledger's own `verify()` fails | A row was edited in place, or a stored series is damaged. The number is the first bad row (0: a stored series no row uses). Restore the file; deleting the damaged series closes the finding too, and hides the damage | the next statement where `verify()` passes |
+| `wrong_family` | a run names a family that no event states for the row | A bug in the producer, or an edited row; also a run that cites a failed row, which states no family | nothing: mute it |
+| `ledger_silent` | no statement for 48 hours | Nothing new can be found meanwhile. The API is down; or Kafka was, and the spool will be republished; or the ledger is empty and has no last row to state; or the API stopped stating it. For a service that is retired, nothing to do | the next statement; or 30 days without one, if the service sent no `http.access` for 48 hours |
+| `malformed_event` | a `backtest.trial` event that breaks contract §7 | A bug in the producer | 7 days |
+
+**After a legitimate restore that lost rows**, `rewritten_row` or `broken_chain` stays: mute it again
+every month, until its events expire with their monthly partition (12 months, or 60).
+
+A family's count of trials (the N of the deflated Sharpe ratio) is not to be trusted after a
+`ledger_shrunk`, `rewritten_row`, `broken_chain` or `ledger_altered` until it is explained. The row named
+is where the disagreement shows; the change can be in any row before it.
+**Not seen at all**: a trial's stored returns deleted from the ledger, a family renamed or reopened by
+an edit, and a cut covered by a false statement, which anyone who can write to Kafka can send. An
+empty dashboard proves the ledger only as far as its statements are honest; when in doubt, compare
+the file with the rows stated (ADR-023, "What it does not cover").
+
 **Changer une configuration** (`prometheus/`, `loki/`, `tempo/`, `otel/`, `grafana/`,
 `alerts/`, `akhq/`) : `deploy.sh` hache ces fichiers et recrée
 **uniquement** les services dont la configuration a changé. Un simple `docker compose up -d`
@@ -369,6 +411,8 @@ from `blackbox` (every 30 s):
 | `market-db` | `data-ingest-postgres:5432`, TCP connect | critical |
 | `deribit-boards` | `deribit-recorder:8080/health/boards` (data-ingest): an option board in the last 15 minutes | recorder |
 | `deribit-trades` | `deribit-recorder:8080/health/trades` (data-ingest): the trades are up to date | recorder |
+| `capture-feed` | `order-book-capture:8080/health/feed` (data-ingest): an order book event in the last 3 minutes | recorder |
+| `capture-day` | `order-book-capture:8080/health/day` (data-ingest): today lacks less than 5 minutes. Down until midnight UTC once it does, with a reminder every 4 hours, even if the recording is back | recorder |
 
 Alert `qp-probe-critical` fires after 2 minutes down and go to ntfy
 (§8). Alert `qp-recorder-late` does the same after 5 minutes for the tier `recorder`, at low

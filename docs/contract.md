@@ -55,8 +55,9 @@ façon idempotente par `scripts/`.
 | `qm.audit.auth.v1` | `username` (ou `anon:<hash ip>`) | 3 | 90 j | `login_ok`, `login_failed`, `register`, `rate_limited`, `token_invalid` |
 | `qm.audit.xva.v1` | `username` (or `anon:<ip hash>`) | 3 | 90 d | `xva.valuation`: one xVA run, enough to replay it (ADR-019) |
 | `qm.audit.backtest.v1` | `username` (or `anon:<ip hash>`) | 3 | 90 d | `backtest.run`: one backtest run (ADR-019) |
+| `qm.audit.trial.v1` | `producer.service` | 1 | 90 d | `backtest.trial`: one row of the trial ledger, failed trials included, and its last row again every day (§7, ADR-023, accepted, not emitted yet) |
 | `qm.audit.admin.v1` | `username` | 1 | 90 d | `admin.site_pages`: an admin action on the site pages (ADR-019) |
-| `qm.audit.promotion.v1` | `username` | 1 | 90 d | `backtest.promotion`: a strategy's promotion to quant-trading, granted or refused (below, ADR-024, **proposed**) |
+| `qm.audit.promotion.v1` | `username` | 1 | 90 d | `backtest.promotion`: a strategy's promotion to quant-trading, granted or refused (below, ADR-024, accepted, not emitted yet) |
 | `qm.trading.decision.v1` | account | 3 | 90 d | `trading.decision`: a strategy decision, its inputs and wheel builds (ADR-020) |
 | `qm.trading.order.v1` | account | 3 | 90 d | `trading.order`: each order state change, with the client order id |
 | `qm.trading.execution.v1` | account | 3 | 90 d | `trading.execution`: each execution, correction (bust) and commission |
@@ -87,7 +88,7 @@ republie tel quel, avec en-têtes : `dlq.source.topic`, `dlq.source.partition`,
 **Kafka n'est pas l'archive.** Rétention de 90 j : assez pour rejouer et
 reconstruire. La source de vérité durable est la base d'audit.
 
-### `backtest.promotion` (ADR-024, **proposed**: not emitted yet)
+### `backtest.promotion` (ADR-024, accepted, not emitted yet)
 
 `quant-modeling` checks a strategy, then hands out the package that `quant-trading` registers
 (quant-modeling ADR-012). A request leaves one event, whatever its outcome, once the family is
@@ -347,3 +348,63 @@ Renaming one of these series is a change of this contract.
 mirrors its list of paging alert names in `qt-paging-alert` (`alerts/rules.yml`). A drill
 (`payload.event.drill = true`) pages like a real alert and is marked `DRILL:`.
 
+## 7. The trial ledger's events (ADR-023, accepted, not emitted yet)
+
+`quant-modeling` keeps an append-only ledger of every backtest trial, each row holding the
+SHA-256 of the row before it (`api/app/backtest/ledger.py`). The ledger stays there. What
+crosses the boundary is a **statement** of each row, in an event of type `backtest.trial`:
+
+```json
+{
+  "event_id":    "0198f2c4-7b1e-7a3d-9f10-2a6c5e8d4b71",
+  "type":        "backtest.trial",
+  "version":     1,
+  "occurred_at": "2027-01-04T09:12:45.120Z",
+  "request_id":  null,
+  "trace_id":    null,
+  "username":    null,
+  "producer":    { "service": "quant-modeling-api", "git_sha": "6e251ca", "lib_build": "a13f09c" },
+  "payload": {
+    "reason":          "head",
+    "trial_id":        1,
+    "family_id":       "5f0c1d6e8a4b4c0f9d2e7b3a1c6d8e90",
+    "kind":            "strategy",
+    "status":          "completed",
+    "recorded_at":     "2027-01-04T09:12:45.098113+00:00",
+    "previous_hash":   "0000000000000000000000000000000000000000000000000000000000000000",
+    "row_hash":        "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+    "first_broken_id": null
+  }
+}
+```
+
+| Field | Rule |
+|---|---|
+| `reason` | `recorded`: the row was just written, one event per row, in the order of the rows, after the ledger's commit. `head`: the ledger's **last** row, read again; at every start of the API and at least once every 24 hours. `resent`: a row whose event was lost, or never acknowledged, sent again |
+| `trial_id`, `status` | the row's own; `status` is `completed` or `failed` |
+| `family_id` | the row's own when `status` is `completed`; **`null` when it is `failed`** (below) |
+| `previous_hash`, `row_hash` | the row's own, 64 lowercase hexadecimal digits, **read from the ledger**, never recomputed for the event |
+| `first_broken_id` | required on a `head`, allowed on the others: what the ledger's `verify()` answers just before. `null` only when the whole chain holds **and no row's stored series is missing** (`verify()` does not check the second today): a `head` with `null` closes findings |
+| `kind`, `recorded_at` | for the reader; the check does not use them |
+
+- **What the event leaves out, on purpose**: the script, the request, the error text and the
+  ledger's `owner` key. `username`, `request_id` and `trace_id` are `null`, although a user made
+  the run: the ledger names nobody, so that deleting an account leaves its rows anonymous. A
+  `request_id` would undo that as surely as a name, since the `http.access` event has both.
+- **`family_id` can lead to a name**, because each `backtest.run` carries it beside a `username`. For
+  a completed run that is known already. A failed run has no `backtest.run` of its own, so its row
+  does not state its family: that would tie the failure to an account, and nothing here can be
+  corrected afterwards.
+- **That is a partial protection.** The `backtest.run` of a report made with `record=false` carries
+  `ledger_up_to`, the family's last row, which can be a failed one; `status` here says that it
+  failed. To keep failed runs away from accounts, `ledger_up_to` must also stop naming failed rows.
+  One change without the other does not do it (ADR-023 §3, a choice left to the maintainer).
+- **One ledger per `producer.service`.** A second ledger under the same name (a volume lost and
+  recreated, a development API pointed at production) contradicts the first one and is reported.
+- **No backfill is asked for.** The first row stated commits to all the rows before it.
+- **`backtest.run` does not change.** Its `family_id`, `trial_ids` and `chosen_trial_id` are
+  compared with the rows stated, from the first one on.
+
+The platform compares these events in `audit.v_trial_ledger_problems` (migration `0008`),
+shows them on the Trial ledger dashboard and alerts with `qp-trial-ledger`. Nothing is read,
+shown as a problem or alerted on before the first `backtest.trial` event.

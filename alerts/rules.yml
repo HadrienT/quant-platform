@@ -413,8 +413,9 @@ groups:
           severity: critical
 
       # Why this threshold: the recorder's own page already waits before it says "late" (15 minutes without a board, 12 hours
-      #   for the trades), so 5 minutes here only cover a restart or a deploy. Not a page: nothing on the site needs it,
-      #   but what is not recorded is lost, hence a warning at the next look and not silence. No data is alerting for the same reason as above.
+      #   for the trades, 3 minutes without an order book event), so 5 minutes here only cover a restart or a deploy. Not a page: nothing
+      #   on the site needs it, but what is not recorded is lost, hence a warning at the next look and not silence. No data is alerting for the
+      #   same reason as above. capture-day stays down until midnight UTC once today lacks 5 minutes, even when the recording is back.
       - uid: qp-recorder-late
         title: 'Market data recorder late'
         condition: C
@@ -448,8 +449,69 @@ groups:
         execErrState: Error
         for: 5m
         annotations:
-          summary: 'Not recording: {{ $labels.probe }}'
-          description: 'data-ingest''s recorder is late or does not answer. What it misses cannot be fetched later. See docker logs deribit-recorder and data-ingest docs/deribit.md.'
+          summary: 'Recording late or incomplete: {{ $labels.probe }}'
+          description: 'A recorder of data-ingest is late or does not answer. What it misses cannot be fetched later. deribit-*: docker logs deribit-recorder, data-ingest docs/deribit.md. capture-feed: no order book event for 3 minutes; docker logs data-ingest-capture-1, data-ingest docs/order-book-capture.md. capture-day: today''s recording already lacks more than 5 minutes; it says so until midnight UTC, also once the recording is back.'
+        labels:
+          severity: warning
+          page: 'no'
+
+  # quant-modeling's trial ledger (ADR-023, issue #24). A group of its own for its interval: the
+  # evidence is permanent, so nothing is lost by looking every 5 minutes instead of 30 s.
+  - orgId: 1
+    name: trial-ledger
+    folder: Quant platform
+    interval: 5m
+    rules:
+
+      # Why this threshold: ANY finding of audit.v_trial_ledger_problems (migration 0008). The view is empty as long as the
+      #   ledger's rows, stated one by one, link to each other and to the backtest.run events; it is empty too as long as
+      #   the producer states nothing, so the rule is silent before quant-modeling emits backtest.trial. `for: 15m`
+      #   covers a row whose event waits in the producer's spool while the next one went through (it is republished
+      #   within about a minute once the broker answers) and a sink that catches up one topic before the other.
+      # It does not end with time. Once a rewritten ledger has taken one more row, its daily head agrees with itself again
+      #   and brings no new evidence, although the ledger is as wrong as before. So a finding holds until an event closes
+      #   it (a repaired ledger closes ledger_altered and ledger_shrunk at its next head) or a person mutes it
+      #   (docs/RUNBOOK.md, "Trial ledger"). malformed_event, a producer's bug that no event can close, ends after 7
+      #   days; ledger_silent carries its own end in the view.
+      # One alert instance per ledger (producer.service) and kind of problem, a closed set of nine; never per row or
+      #   family. page=no: a research ledger wakes nobody. No data is OK: no row is the normal result of the query.
+      - uid: qp-trial-ledger
+        title: 'Trial ledger and audit trail disagree'
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: qm-audit
+            model:
+              refId: A
+              datasource: {type: grafana-postgresql-datasource, uid: qm-audit}
+              format: table
+              rawQuery: true
+              editorMode: code
+              rawSql: 'SELECT service, problem, count(*) AS value FROM audit.v_trial_ledger_problems WHERE problem <> ''malformed_event'' OR evidence_at > now() - interval ''7 days'' GROUP BY service, problem'
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+              settings: {mode: replaceNN, replaceWithValue: 0}
+              datasource: {type: __expr__, uid: __expr__}
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions: [{evaluator: {type: gt, params: [0]}}]
+              datasource: {type: __expr__, uid: __expr__}
+        noDataState: OK
+        execErrState: Error
+        for: 15m
+        annotations:
+          summary: 'Trial ledger of {{ $labels.service }}: {{ $labels.problem }}'
+          description: '{{ $values.B }} finding(s). Which rows: the Trial ledger dashboard. What it means and what to do for this kind: docs/RUNBOOK.md, "Trial ledger".'
         labels:
           severity: warning
           page: 'no'
