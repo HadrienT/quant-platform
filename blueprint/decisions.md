@@ -891,6 +891,8 @@ alarms, so such rows are shown on the dashboard and are not a finding.
    spool is republished about 30 s after the broker answers. The alert waits 15 minutes. A ledger is
    called shrunk only when both the clock and Kafka's order say so: a wrong clock misleads the
    first, the spool the second. An event dated in the future does not keep a silent ledger alive.
+   One case stays silent for a while: rows stated while the clock was ahead (5 days, say), then cut.
+   They show once that date has passed, or at the next run.
 8. **A lost event is replaced, not excused.** The producer can lose one if it dies between the
    ledger's commit and Kafka's acknowledgement (ADR-006). A resent row must link on both sides, and
    the next row, stated at the time, already committed to it: it cannot come back changed.
@@ -912,9 +914,10 @@ alarms, so such rows are shown on the dashboard and are not a finding.
    - a later **healthy head** closes `ledger_altered`, and `ledger_shrunk` if it is at least as high as
      the row that was missing. Healthy: `verify()` passes, and the row has the hash stated for it
      first, which commits to every row before it. It must come after the evidence by the clock and
-     by Kafka's order. A ledger cut or rewritten, then used again, can close these two, but not go
-     silent: its new rows contradict the first statements or do not link to them, and that finding
-     stays. A test plays random histories of runs, cuts, rewrites, edits and restores to check it;
+     by Kafka's order. As long as its statements are honest, a ledger cut or rewritten, then used
+     again, can close these two, but not go silent: its new rows contradict the first statements or
+     do not link to them, and that finding stays. A test plays random histories of runs, cuts,
+     rewrites, edits and restores to check it;
    - `malformed_event` ends after 7 days (a producer's bug, which no event can close), and
      `ledger_silent` 30 days after the last statement, unless the service is alive. The sign of life is
      an `http.access` event of the last 48 hours. `backtest.run` would miss an API that runs, states
@@ -934,13 +937,17 @@ at the next `deploy.sh`, and a reboot runs it: from then on `0008` cannot be edi
 by another migration.
 
 **What it does not cover.**
-- The API writes both the ledger and its statements: a compromised API can lie from the first row
-  on. It cannot take back what it has stated, but it can state a made-up row that bridges a cut:
-  the platform cannot tell that a hash was not computed. The rows cut are then found only by
-  comparing the file with the statements. A trial run outside the site is never seen.
-- On this server one person holds the ledger, the audit database and this repository. The check
-  is evidence against an accident, a bug or a compromised API; against that person it only asks for
-  two chains to be rewritten instead of one (ADR-015: a superuser can recompute ours).
+- **False statements.** Whoever can change the file and write to Kafka as this service can hide a cut
+  for good, with one false `previous_hash` in the statement of the first row added after it (the hash
+  of the last row cut). The platform cannot recompute a hash, so it cannot tell. The honest heads of
+  the rows that follow find nothing. Only an honest statement of that same row, or comparing the file
+  with the statements, does. Stating the old last row again as a `head` also closes `ledger_shrunk`,
+  until the next honest head.
+- **Who can write to Kafka as this service**: the API, and also any container on `dataplatform` and any
+  process on the host, since Kafka's listeners have no authentication (issue #31).
+- So the check is evidence against an accident, a bug, or an edit of the file by someone who does not
+  also write false statements. It is no evidence against a compromised API, nor against the person who
+  holds the ledger, the audit database and this repository. A trial run outside the site is never seen.
 - What is not in the chain: the research families, their closures (a family reopened by an edit is
   not seen) and the stored returns. `verify()` compares each stored series with its digest, but
   not each trial with a series that is still there: a deleted series is not found, and deleting a
@@ -969,5 +976,5 @@ by another migration.
 
 **Learning note.** A hash chain is a *commitment*, like a sealed envelope: it reveals nothing and
 proves nothing until someone else holds the seal. Kept next to the data it protects, it guards
-against accidents. Copied elsewhere, regularly, it guards against the owner too. That is what
+against accidents. Copied elsewhere, regularly and honestly, it guards against the owner too. That is what
 certificate transparency logs do, and what ADR-015 named as missing from this repository's own chain.

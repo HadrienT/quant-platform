@@ -185,8 +185,9 @@ WITH stated AS (
     -- the content stated for it first, which commits to every row before it. It closes
     -- `ledger_altered`, and `ledger_shrunk` when it is not below the row that was missing. It
     -- must come after the evidence by the clock and by Kafka's order, like the evidence itself.
-    -- A ledger that is still wrong cannot close them unseen: cut or rewritten and then used,
-    -- it has a row that contradicts the first statement or does not link, and that finding stays.
+    -- A ledger that is still wrong, stated honestly, cannot close them unseen: cut or rewritten
+    -- and then used, it has a row that contradicts the first statement or does not link, and
+    -- that finding stays.
     SELECT DISTINCT ON (service) service, trial_id, occurred_at, src_offset
     FROM before
     WHERE reason = 'head' AND first_broken_id IS NULL AND row_hash = first_hash

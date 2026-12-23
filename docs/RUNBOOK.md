@@ -326,7 +326,9 @@ A family's count of trials (the N of the deflated Sharpe ratio) is not to be tru
 `ledger_shrunk`, `rewritten_row`, `broken_chain` or `ledger_altered` until it is explained. The row named
 is where the disagreement shows; the change can be in any row before it.
 **Not seen at all**: a trial's stored returns deleted from the ledger, a family renamed or reopened by
-an edit (ADR-023, "What it does not cover").
+an edit, and a cut covered by a false statement, which anyone who can write to Kafka can send. An
+empty dashboard proves the ledger only as far as its statements are honest; when in doubt, compare
+the file with the rows stated (ADR-023, "What it does not cover").
 
 **Changer une configuration** (`prometheus/`, `loki/`, `tempo/`, `otel/`, `grafana/`,
 `alerts/`, `akhq/`) : `deploy.sh` hache ces fichiers et recrée
