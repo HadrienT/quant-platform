@@ -58,30 +58,55 @@ FROM typed;
 COMMENT ON VIEW audit.v_trial_ledger_events IS
     'backtest.trial events, typed (ADR-023). A malformed field is NULL and well_formed is false.';
 
+-- One row per ledger row that a backtest.run cites: the rows it added (`trial_ids`), or the
+-- one it was the report of (`chosen_trial_id`, a report on a trial the family already held).
+CREATE VIEW audit.v_trial_ledger_citations AS
+WITH run AS (
+    SELECT event_id, occurred_at,
+           coalesce(producer ->> 'service', '') AS service,
+           payload ->> 'family_id'              AS family_id,
+           payload ->> 'chosen_trial_id'        AS chosen,
+           CASE WHEN jsonb_typeof(payload -> 'trial_ids') = 'array'
+                THEN payload -> 'trial_ids' ELSE '[]'::jsonb END AS added
+    FROM audit.events
+    WHERE type = 'backtest.run'
+), cited AS (
+    SELECT run.event_id, run.occurred_at, run.service, run.family_id, c.added,
+           CASE WHEN c.id ~ '^[1-9][0-9]{0,17}$' THEN c.id::bigint END AS trial_id
+    FROM run
+    CROSS JOIN LATERAL (
+        SELECT jsonb_array_elements_text(run.added) AS id, true AS added
+        UNION ALL
+        SELECT run.chosen, false
+    ) c
+)
+SELECT event_id, occurred_at, service, family_id, trial_id, added
+FROM cited
+WHERE trial_id IS NOT NULL;
+
+COMMENT ON VIEW audit.v_trial_ledger_citations IS
+    'Trial ledger rows cited by backtest.run events; added = the run wrote the row (ADR-023).';
+
 -- What is known of each ledger row: its content as first stated, and the backtest.run that
 -- added it. A completed row without a run is NOT a finding: a report or a validation that
 -- fails after its rows were written leaves such rows (quant-modeling backtest/family.py).
 CREATE VIEW audit.v_trial_ledger_rows AS
-WITH run AS (
-    SELECT DISTINCT ON (r.service, t.id) r.service, t.id, r.event_id
-    FROM (SELECT event_id, occurred_at, coalesce(producer ->> 'service', '') AS service,
-                 CASE WHEN jsonb_typeof(payload -> 'trial_ids') = 'array'
-                      THEN payload -> 'trial_ids' ELSE '[]'::jsonb END AS added
-          FROM audit.events
-          WHERE type = 'backtest.run') r
-    CROSS JOIN LATERAL jsonb_array_elements_text(r.added) AS t(id)
-    ORDER BY r.service, t.id, r.occurred_at
-), first_stated AS (
+WITH first_stated AS (
     SELECT DISTINCT ON (service, trial_id)
            service, trial_id, family_id, status, row_hash, reason, occurred_at AS stated_at
     FROM audit.v_trial_ledger_events
     WHERE well_formed
     ORDER BY service, trial_id, occurred_at, row_hash
+), run AS (
+    SELECT DISTINCT ON (service, trial_id) service, trial_id, event_id
+    FROM audit.v_trial_ledger_citations
+    WHERE added
+    ORDER BY service, trial_id, occurred_at
 )
 SELECT f.service, f.trial_id, f.family_id, f.status, f.row_hash, f.reason, f.stated_at,
        run.event_id AS run_event_id
 FROM first_stated f
-LEFT JOIN run ON run.service = f.service AND run.id = f.trial_id::text;
+LEFT JOIN run ON run.service = f.service AND run.trial_id = f.trial_id;
 
 COMMENT ON VIEW audit.v_trial_ledger_rows IS
     'One row per trial ledger row stated to the audit trail, as first stated, with the backtest.run that added it (ADR-023).';
@@ -107,21 +132,24 @@ WITH stated AS (
     FROM stated
     WHERE reason <> 'resent'
     GROUP BY service
+), known AS (
+    -- One line per row: its first content, and every hash and family stated for it.
+    SELECT service, trial_id,
+           min(first_at)                                AS first_at,
+           min(previous_hash) FILTER (WHERE n = 1)      AS previous_hash,
+           min(family_id) FILTER (WHERE n = 1)          AS family_id,
+           array_agg(row_hash)                          AS row_hashes,
+           array_agg(family_id)                         AS families
+    FROM version
+    GROUP BY service, trial_id
 ), linked AS (
-    -- Each row (as first stated) with the last row known before it.
-    SELECT v.*,
-           lag(v.trial_id) OVER w AS before_id,
-           lag(v.first_at) OVER w AS before_at
-    FROM version v
-    WHERE v.n = 1
-    WINDOW w AS (PARTITION BY v.service ORDER BY v.trial_id)
-), broken_link AS (
-    SELECT l.*
-    FROM linked l
-    WHERE l.before_id IS NOT NULL
-      AND NOT EXISTS (SELECT 1 FROM version p
-                      WHERE p.service = l.service AND p.trial_id = l.before_id
-                        AND p.row_hash = l.previous_hash)
+    -- Each row with the last row known before it: does its previous_hash name that row?
+    SELECT service, trial_id, family_id, previous_hash, first_at,
+           lag(trial_id) OVER w                         AS before_id,
+           lag(first_at) OVER w                         AS before_at,
+           previous_hash = ANY (lag(row_hashes) OVER w) AS links
+    FROM known
+    WINDOW w AS (PARTITION BY service ORDER BY trial_id)
 ), head AS (
     -- Each event with the highest row stated more than 5 minutes before it. The margin is for
     -- a head read just before a concurrent run was recorded and sent just after it.
@@ -131,20 +159,9 @@ WITH stated AS (
                RANGE BETWEEN UNBOUNDED PRECEDING AND interval '5 minutes' PRECEDING) AS known_before
     FROM stated
 ), cited AS (
-    -- The ledger rows a backtest.run says it added, or was the report of.
-    SELECT r.event_id, r.occurred_at, r.service, r.family_id, c.trial_id
-    FROM (SELECT event_id, occurred_at, coalesce(producer ->> 'service', '') AS service,
-                 payload ->> 'family_id'       AS family_id,
-                 payload ->> 'chosen_trial_id' AS chosen,
-                 CASE WHEN jsonb_typeof(payload -> 'trial_ids') = 'array'
-                      THEN payload -> 'trial_ids' ELSE '[]'::jsonb END AS added
-          FROM audit.events
-          WHERE type = 'backtest.run') r
-    CROSS JOIN LATERAL (
-        SELECT CASE WHEN t.id ~ '^[1-9][0-9]{0,17}$' THEN t.id::bigint END AS trial_id
-        FROM (SELECT jsonb_array_elements_text(r.added) AS id UNION SELECT r.chosen) t
-    ) c
-    JOIN base b ON b.service = r.service AND c.trial_id >= b.trial_id
+    SELECT c.*
+    FROM audit.v_trial_ledger_citations c
+    JOIN base b ON b.service = c.service AND c.trial_id >= b.trial_id
 )
 SELECT service, 'malformed_event' AS problem, trial_id, family_id, occurred_at AS evidence_at,
        'event ' || event_id || ' misses a field of contract §7, or holds an invalid one' AS detail
@@ -155,21 +172,21 @@ UNION ALL
 SELECT l.service, 'missing_event', l.before_id + 1, NULL, greatest(l.first_at, l.before_at),
        'no event states rows ' || (l.before_id + 1) || ' to ' || (l.trial_id - 1)
        || ', and row ' || l.trial_id || ' does not follow row ' || l.before_id
-FROM broken_link l
+FROM linked l
 JOIN base b ON b.service = l.service AND l.before_id >= b.trial_id
-WHERE l.trial_id > l.before_id + 1
+WHERE NOT l.links AND l.trial_id > l.before_id + 1
 
 UNION ALL
 SELECT service, 'broken_chain', trial_id, family_id, greatest(first_at, before_at),
        'its previous_hash is not the hash stated for row ' || before_id
-FROM broken_link
-WHERE trial_id = before_id + 1
+FROM linked
+WHERE NOT links AND trial_id = before_id + 1
 
 UNION ALL
 SELECT service, 'broken_chain', trial_id, family_id, first_at,
        'the first row of a ledger has a previous_hash of zeros, this one does not'
-FROM version
-WHERE n = 1 AND trial_id = 1 AND previous_hash <> repeat('0', 64)
+FROM known
+WHERE trial_id = 1 AND previous_hash <> repeat('0', 64)
 
 UNION ALL
 SELECT service, 'rewritten_row', trial_id, family_id, last_at,
@@ -196,15 +213,15 @@ UNION ALL
 SELECT c.service, 'run_cites_unknown_row', c.trial_id, c.family_id, c.occurred_at,
        'backtest.run ' || c.event_id || ' cites a row that no event states'
 FROM cited c
-WHERE NOT EXISTS (SELECT 1 FROM version v WHERE v.service = c.service AND v.trial_id = c.trial_id)
+LEFT JOIN known k ON k.service = c.service AND k.trial_id = c.trial_id
+WHERE k.trial_id IS NULL
 
 UNION ALL
 SELECT c.service, 'wrong_family', c.trial_id, c.family_id, c.occurred_at,
        'backtest.run ' || c.event_id || ' puts the row in another family than the ledger does'
 FROM cited c
-WHERE EXISTS (SELECT 1 FROM version v WHERE v.service = c.service AND v.trial_id = c.trial_id)
-  AND NOT EXISTS (SELECT 1 FROM version v WHERE v.service = c.service AND v.trial_id = c.trial_id
-                    AND v.family_id = c.family_id)
+JOIN known k ON k.service = c.service AND k.trial_id = c.trial_id
+WHERE (c.family_id = ANY (k.families)) IS NOT TRUE
 
 UNION ALL
 -- Two missed daily heads. Without this, a producer that stops stating its ledger would
