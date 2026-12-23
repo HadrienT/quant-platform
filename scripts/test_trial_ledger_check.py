@@ -557,3 +557,11 @@ def test_the_topic_is_one_ordered_partition():
     (topic,) = [t for t in topics if t["name"] == "qm.audit.trial.v1"]
     assert topic["partitions"] == 1
     assert "`qm.audit.trial.v1`" in (ROOT / "docs/contract.md").read_text()
+
+
+def test_the_runbook_explains_every_kind_of_problem():
+    sql_text = (ROOT / "migrations/0008_trial_ledger_check.sql").read_text()
+    kinds = set(re.findall(r"^SELECT (?:\w\.)?service, '(\w+)'", sql_text, re.M))
+    table = re.findall(r"^\| `(\w+)` \|", (ROOT / "docs/RUNBOOK.md").read_text(), re.M)
+    assert len(kinds) == 9
+    assert kinds == set(table) - {"problem"}  # the header
