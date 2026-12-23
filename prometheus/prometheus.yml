@@ -36,7 +36,7 @@ scrape_configs:
 
   # Uptime probes through blackbox_exporter (issue #5, "Server status" dashboard).
   # Prometheus scrapes blackbox:9115/probe?module=…&target=<target>; the relabeling
-  # moves the target into that parameter and keeps it as `instance`. Six fixed
+  # moves the target into that parameter and keeps it as `instance`. Seven fixed
   # targets, so `instance` and `probe` stay low-cardinality (principle 8).
   # `tier` says who must be woken: critical = the site or what pricing needs;
   # recorder = a recording whose lost hours cannot be had again, but which the site
@@ -61,6 +61,12 @@ scrape_configs:
         labels: {probe: deribit-boards, tier: recorder}
       - targets: [http://deribit-recorder:8080/health/trades]
         labels: {probe: deribit-trades, tier: recorder}
+      # data-ingest's order book capture: 503 when a pair has had no event for 3 minutes, or
+      # when today lacks more than 5 minutes (data-ingest docs/order-book-capture.md).
+      - targets: [http://order-book-capture:8080/health/feed]
+        labels: {probe: capture-feed, tier: recorder}
+      - targets: [http://order-book-capture:8080/health/day]
+        labels: {probe: capture-day, tier: recorder}
     relabel_configs: &probe_relabel
       - source_labels: [__address__]
         target_label: __param_target

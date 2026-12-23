@@ -413,8 +413,9 @@ groups:
           severity: critical
 
       # Why this threshold: the recorder's own page already waits before it says "late" (15 minutes without a board, 12 hours
-      #   for the trades), so 5 minutes here only cover a restart or a deploy. Not a page: nothing on the site needs it,
-      #   but what is not recorded is lost, hence a warning at the next look and not silence. No data is alerting for the same reason as above.
+      #   for the trades, 3 minutes without an order book event), so 5 minutes here only cover a restart or a deploy. Not a page: nothing
+      #   on the site needs it, but what is not recorded is lost, hence a warning at the next look and not silence. No data is alerting for the
+      #   same reason as above. capture-day stays down until midnight UTC once today lacks 5 minutes, even when the recording is back.
       - uid: qp-recorder-late
         title: 'Market data recorder late'
         condition: C
@@ -448,8 +449,8 @@ groups:
         execErrState: Error
         for: 5m
         annotations:
-          summary: 'Not recording: {{ $labels.probe }}'
-          description: 'data-ingest''s recorder is late or does not answer. What it misses cannot be fetched later. See docker logs deribit-recorder and data-ingest docs/deribit.md.'
+          summary: 'Recording late or incomplete: {{ $labels.probe }}'
+          description: 'A recorder of data-ingest is late or does not answer. What it misses cannot be fetched later. deribit-*: docker logs deribit-recorder, data-ingest docs/deribit.md. capture-feed: no order book event for 3 minutes; docker logs data-ingest-capture-1, data-ingest docs/order-book-capture.md. capture-day: today''s recording already lacks more than 5 minutes; it says so until midnight UTC, also once the recording is back.'
         labels:
           severity: warning
           page: 'no'
