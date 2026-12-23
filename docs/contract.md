@@ -55,8 +55,9 @@ façon idempotente par `scripts/`.
 | `qm.audit.auth.v1` | `username` (ou `anon:<hash ip>`) | 3 | 90 j | `login_ok`, `login_failed`, `register`, `rate_limited`, `token_invalid` |
 | `qm.audit.xva.v1` | `username` (or `anon:<ip hash>`) | 3 | 90 d | `xva.valuation`: one xVA run, enough to replay it (ADR-019) |
 | `qm.audit.backtest.v1` | `username` (or `anon:<ip hash>`) | 3 | 90 d | `backtest.run`: one backtest run (ADR-019) |
-| `qm.audit.trial.v1` | `producer.service` | 1 | 90 d | `backtest.trial`: one row of the trial ledger, failed trials included, and its last row again every day (§7, ADR-023, **proposed**) |
+| `qm.audit.trial.v1` | `producer.service` | 1 | 90 d | `backtest.trial`: one row of the trial ledger, failed trials included, and its last row again every day (§7, ADR-023, accepted, not emitted yet) |
 | `qm.audit.admin.v1` | `username` | 1 | 90 d | `admin.site_pages`: an admin action on the site pages (ADR-019) |
+| `qm.audit.promotion.v1` | `username` | 1 | 90 d | `backtest.promotion`: a strategy's promotion to quant-trading, granted or refused (below, ADR-024, accepted, not emitted yet) |
 | `qm.trading.decision.v1` | account | 3 | 90 d | `trading.decision`: a strategy decision, its inputs and wheel builds (ADR-020) |
 | `qm.trading.order.v1` | account | 3 | 90 d | `trading.order`: each order state change, with the client order id |
 | `qm.trading.execution.v1` | account | 3 | 90 d | `trading.execution`: each execution, correction (bust) and commission |
@@ -86,6 +87,156 @@ republie tel quel, avec en-têtes : `dlq.source.topic`, `dlq.source.partition`,
 
 **Kafka n'est pas l'archive.** Rétention de 90 j : assez pour rejouer et
 reconstruire. La source de vérité durable est la base d'audit.
+
+### `backtest.promotion` (ADR-024, accepted, not emitted yet)
+
+`quant-modeling` checks a strategy, then hands out the package that `quant-trading` registers
+(quant-modeling ADR-012). A request leaves one event, whatever its outcome, once the family is
+known to be the account's and to hold the trial.
+
+The payload belongs to `quant-modeling` (`api/app/audit/payloads.py`). The platform stores it
+and checks none of its fields. This section fixes only what a reader who joins the events of the
+two producers relies on.
+
+```json
+{
+  "event_id":    "0198f2c4-7b1e-7a3d-9f10-2a6c5e8d4b71",
+  "type":        "backtest.promotion",
+  "version":     1,
+  "occurred_at": "2027-01-04T09:12:45.120Z",
+  "request_id":  "req_01J8ZK3V9Q",
+  "trace_id":    "4bf92f3577b34da6a3ce929d0e0e4736",
+  "username":    "hadrien",
+  "producer":    { "service": "quant-modeling-api", "git_sha": "6e251ca", "lib_build": "a13f09c" },
+  "payload": {
+    "outcome":              "granted",
+    "reason":               null,
+    "family_id":            "5f0c1d6e8a4b4c0f9d2e7b3a1c6d8e90",
+    "trial_id":             41,
+    "up_to":                53,
+    "strategy_fingerprint": "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae",
+    "report_sha256":        "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+    "checks": [
+      { "key": "deflated_sharpe_ratio", "kind": "criterion", "passed": true, "value": 0.9731, "threshold": 0.95 },
+      { "key": "probability_of_backtest_overfitting", "kind": "criterion", "passed": true, "value": 0.0312, "threshold": 0.05 },
+      { "key": "minimum_track_record_length", "kind": "criterion", "passed": true, "value": 2.41, "threshold": 9.98 },
+      { "key": "every_trial_counted", "kind": "integrity", "passed": true, "value": 0.0, "threshold": 0.0 },
+      { "key": "reproduced", "kind": "integrity", "passed": true, "value": null, "threshold": null },
+      { "key": "engine_build", "kind": "integrity", "passed": true, "value": null, "threshold": null },
+      { "key": "script", "kind": "integrity", "passed": true, "value": null, "threshold": null }
+    ]
+  }
+}
+```
+
+The payload of a refusal (two of its seven checks shown), then the two cases without a verdict:
+
+```json
+{
+  "outcome":              "refused",
+  "reason":               null,
+  "family_id":            "5f0c1d6e8a4b4c0f9d2e7b3a1c6d8e90",
+  "trial_id":             41,
+  "up_to":                53,
+  "strategy_fingerprint": "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae",
+  "report_sha256":        null,
+  "checks": [
+    { "key": "deflated_sharpe_ratio", "kind": "criterion", "passed": true, "value": 0.9731, "threshold": 0.95 },
+    { "key": "probability_of_backtest_overfitting", "kind": "criterion", "passed": false, "value": 0.58, "threshold": 0.05 }
+  ]
+}
+```
+
+```json
+{
+  "outcome":              "not_judged",
+  "reason":               "run_failed",
+  "family_id":            "5f0c1d6e8a4b4c0f9d2e7b3a1c6d8e90",
+  "trial_id":             41,
+  "up_to":                53,
+  "strategy_fingerprint": "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae",
+  "report_sha256":        null,
+  "checks":               []
+}
+```
+
+```json
+{
+  "outcome":              "not_judged",
+  "reason":               "not_promotable",
+  "family_id":            "5f0c1d6e8a4b4c0f9d2e7b3a1c6d8e90",
+  "trial_id":             null,
+  "up_to":                null,
+  "strategy_fingerprint": null,
+  "report_sha256":        null,
+  "checks":               []
+}
+```
+
+| `outcome` | Meaning |
+|---|---|
+| `granted` | every check passed and a package was built. Not that anyone received it. Downloading it again from the page is not a request, and leaves no event |
+| `refused` | the checks ran, and one at least failed |
+| `not_judged` | no verdict was reached. `run_failed`: the report could not be run again (market data missing, an engine's error). `not_promotable`: the row is not one that can be promoted (a run of another kind, such as a grid's column; a failed run; an `up_to` that is not a row of the family, or comes before the trial; a recorded request that today's code no longer accepts) |
+
+| Field | Type | `granted` | `refused` | `run_failed` | `not_promotable` |
+|---|---|---|---|---|---|
+| `outcome` | string | set | set | set | set |
+| `reason` | string | `null` | `null`: see `checks` | set | set |
+| `family_id` | string | set | set | set | set |
+| `trial_id`: the ledger row promoted | integer | set | set | set | `null` |
+| `up_to`: the last ledger row the report counted | integer | set | set | set | `null` |
+| `strategy_fingerprint` | string, 64 hex digits | set | set | set | `null` |
+| `report_sha256`: the package's field of that name | string, 64 hex digits | set | `null`: no package | `null` | `null` |
+| `checks`: `key`, `kind`, `passed`, `value`, `threshold` | list | every check | every check | empty | empty |
+
+- **`value` and `threshold` are `null`** when a check compares no number, `value` also when the
+  engine could not compute it. A new check is a new element of the list, not a new version.
+- **One event per request.** The same event sent again (spool, Kafka) keeps its `event_id` and its
+  `occurred_at`, and is stored once. The same report promoted twice is two requests: two events,
+  with the same `report_sha256`.
+- **No event** for a request that stops before the family is known to be the account's and to hold the
+  trial: no account, invalid parameters, a family or a trial this account does not hold, an engine
+  without reports. The HTTP status does not tell: 422 answers both an invalid parameter, before
+  anyone checks whose family it is, and a request that is `not_judged`.
+- **`username` is the account that asked**, never `null`.
+- **`up_to` can be a failed run**, in a refusal as in a grant. A grant even requires the family's last
+  row, whatever became of it, since the report must have counted every row. `backtest.run` already
+  carries that number for a report on an earlier trial, as `ledger_up_to`, beside the same username and
+  family (ADR-024 §6, a choice left to the maintainer).
+  The name here is the one of the package, of the route and of the report.
+- **Left out on purpose**: the script, the family's name and question, the tickers, the sentence
+  that explains each check, the hashed IP, and the ledger's `owner` key.
+- **`quant-trading`'s side** is `trading.strategy`, `strategy.registered` (ADR-022). `report_sha256`
+  is the same field in both events, and `strategy_fingerprint` is its `event.fingerprint`. The
+  fingerprint alone is not enough: one script can have several reports. Do not join on
+  `package_sha256` (ADR-024 §5).
+
+Each registered strategy with the promotion it comes from. `promoted_at` is `null` when the audit
+trail holds none; ADR-024 §7 lists the reasons, and most are harmless:
+
+```sql
+SELECT r.occurred_at                       AS registered_at,
+       r.payload #>> '{event,name}'        AS strategy,
+       r.payload #>> '{event,fingerprint}' AS strategy_fingerprint,
+       p.occurred_at                       AS promoted_at,
+       p.username                          AS promoted_by
+FROM audit.events r
+LEFT JOIN LATERAL (
+    SELECT occurred_at, username
+    FROM audit.events
+    WHERE type = 'backtest.promotion'
+      AND payload ->> 'outcome' = 'granted'
+      AND payload ->> 'report_sha256' = r.payload #>> '{event,report_sha256}'
+      AND payload ->> 'strategy_fingerprint' = r.payload #>> '{event,fingerprint}'
+      AND occurred_at <= r.occurred_at
+    ORDER BY occurred_at DESC
+    LIMIT 1
+) p ON true
+WHERE r.type = 'trading.strategy'
+  AND r.payload ->> 'book_event_type' = 'strategy.registered'
+ORDER BY r.occurred_at DESC;
+```
 
 ## 3. Rôles et schéma de la base d'audit
 
@@ -197,7 +348,7 @@ Renaming one of these series is a change of this contract.
 mirrors its list of paging alert names in `qt-paging-alert` (`alerts/rules.yml`). A drill
 (`payload.event.drill = true`) pages like a real alert and is marked `DRILL:`.
 
-## 7. The trial ledger's events (ADR-023, **proposed**: not emitted yet)
+## 7. The trial ledger's events (ADR-023, accepted, not emitted yet)
 
 `quant-modeling` keeps an append-only ledger of every backtest trial, each row holding the
 SHA-256 of the row before it (`api/app/backtest/ledger.py`). The ledger stays there. What

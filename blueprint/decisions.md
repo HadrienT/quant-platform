@@ -778,7 +778,7 @@ the state is a query over history, not a row that is overwritten.
 
 ## ADR-023 — The trial ledger, stated to the audit trail: `backtest.trial`
 
-**Status: proposed.** The maintainer decides; merging this ADR accepts it. Would close issue #24
+**Status: accepted** by the maintainer on 2026-12-23, as written. Would close issue #24
 (counterpart HadrienT/quant-modeling#623; the ledger is quant-backtest's ADR-014). Nothing here
 does anything until `quant-modeling` emits the new event.
 
@@ -978,3 +978,133 @@ by another migration.
 proves nothing until someone else holds the seal. Kept next to the data it protects, it guards
 against accidents. Copied elsewhere, regularly and honestly, it guards against the owner too. That is what
 certificate transparency logs do, and what ADR-015 named as missing from this repository's own chain.
+
+---
+
+## ADR-024 — `backtest.promotion`: a strategy promoted from quant-modeling to quant-trading
+
+**Status: accepted** by the maintainer on 2026-12-23, as written. Would close issue #25
+(counterpart HadrienT/quant-modeling#768, item 1). Nothing here does anything until
+`quant-modeling` emits the new event. ADR-023 came with PR #27; the two do not depend on
+each other.
+
+**Context.** `quant-modeling` promotes a strategy from a report of a research family (its ADR-012).
+It runs the report again, applies seven checks (three statistical criteria, four integrity checks)
+and, when all pass, returns the package that `quant-trading` registers. The only trace is the
+request's `http.access` event: an account, a route without its ids, and a status 200 that is the same
+for a grant and for a refusal. The audit trail holds the two ends, `backtest.run` before and
+`trading.strategy` after, and not the decision between them. The facts on the producer below were
+read in its code (`origin/main`, 5408d50c, 2026-12-23).
+
+**Decision.**
+
+1. **A new type `backtest.promotion`, on its own topic `qm.audit.promotion.v1`** (contract §2): one
+   topic per subject, as in ADR-019. Key `username`, one partition, 90 days: rare events, all from an
+   account, as for `admin`. A family belongs to one account, so its promotions stay in order. Nothing
+   orders them against the family's runs, which are on another topic. Nothing needs to: the payload
+   names the ledger rows. The last one counted is `up_to`, as in the package, the route and the issue.
+   `backtest.run` calls it `ledger_up_to`: that payload serves seven kinds of run, and the prefix says
+   what the number is about. Here everything is about one ledger.
+2. **The platform changes by one line, in `topics.yml`.** The sink takes every `qm.audit.*` topic and
+   reads neither the type nor the payload. No migration, no view: nothing here reads the event.
+3. **Three outcomes, which fix what can be `null`.** `granted`: a package was built, not necessarily
+   received. `refused`: the checks ran and one at least failed; there is no package, so
+   `report_sha256` is `null`, and a registration can never match a refusal. `not_judged`: the family is
+   the account's and holds the trial, but no verdict was reached. Its `reason` has two values, which are
+   the two ways out of the producer's `promote()`: `run_failed` (the report could not be run again)
+   and `not_promotable` (`NotPromotable`, for which the contract lists the four causes).
+   The rule does not use the HTTP status. FastAPI answers 422 to an invalid parameter before anyone
+   checks whose family it is, and that request must leave no event.
+4. **One event per request.** `event_id` identifies the request, not the package. It makes a
+   *redelivery* harmless, and only that: the key of `audit.events` is `(event_id, occurred_at)`, so
+   two requests are two rows even with an id computed from the package. That is right: asking again
+   is a fact too. To count packages, count distinct `report_sha256`.
+5. **The link to `quant-trading` is `report_sha256`**, a required field of the package that
+   `strategy.registered` carries (issue #22), with the fingerprint. The contract gives the query.
+   *Not `package_sha256`*, although both sides have a field of that name. The page downloads the
+   package through JavaScript, which writes `0.0` as `0`, and every granted package holds such a
+   number. The digest of the downloaded file, canonical or not, is not the one the server computed
+   (measured with Node 20 on synthetic data, HadrienT/quant-modeling#836). `report_sha256` escapes this
+   only because it is copied, not computed again. **To confirm in `quant-trading`**, whose code was not
+   read for this ADR.
+6. **The event names the person, on purpose.** `username` is the account that asked, never `null`. A
+   promotion is an act someone answers for, like a kill switch (ADR-020 §5) or an admin action.
+   Investment firms must record it: Delegated Regulation (EU) 2017/589 (RTS 6), Art. 5(7), asks for
+   records that tell who made and who approved a material change to trading software. A paper account
+   is not bound by it; this is the practice, as in ADR-020 §4. What the event ties to that account:
+   - *the strategy it wanted to trade, and the verdict*: new, and the purpose of the event;
+   - *the family and the promoted trial*: known already, `backtest.run` carries both with the username;
+   - *the last row counted, which can be a failed run*, beside the username and the family. A refusal
+     can name one, whichever check failed. So can a grant: `every_trial_counted` passes only when
+     `up_to` is the family's last row, and the last run may have failed. The link is not new:
+     `backtest.run` already makes it, as `ledger_up_to`, for each report on an earlier trial. So `up_to`
+     is stated as it was counted (see below);
+   - *a failed run asked for by itself*: no trial is named. `not_promotable` states the family and the
+     account. That is a first link between them only when every run of the family failed;
+   - *someone else's family*: no. That request leaves no event, so the trail never holds a family next to
+     an account that does not own it, nor text typed in a URL.
+
+   **Failed runs, together with PR #27: a choice for the maintainer.** PR #27 leaves the family out of a
+   failed run's row. But `ledger_up_to` of `backtest.run` today, and `up_to` of this event tomorrow, can
+   give that run's row number beside the username and the family. The event of PR #27 says that the row
+   failed, and a join gives the account. Either that `null` is accepted as a partial protection (what is
+   written here), or **both** `ledger_up_to` and `up_to` change in `quant-modeling`, so that neither ever
+   names a failed row. Doing only one of the two does not keep failed runs away from accounts. A
+   report's replay reads the ledger up to `ledger_up_to`: what it would lose must be checked first.
+
+   The event outlives the account: 12 months, or 60 when its monthly partition holds a `trading.*`
+   event (ADR-020 §4), which is every month in which `quant-trading` runs.
+7. **A promotion never waits for the platform.** `emit()` does not raise and does not block; with Kafka
+   down, the event goes to the API's spool. So **a package can leave without its event ever arriving**:
+
+   | How | How one knows |
+   |---|---|
+   | the API is killed before Kafka acknowledges: 20 ms when the broker answers (ADR-006), but up to 30 s when it does not, because the event waits in memory (`message.timeout.ms`) before it reaches the spool | nothing on `quant-modeling`'s side |
+   | the spool cannot be written | `qm_audit_dropped_total`, alert `qp-events-dropped` |
+   | the event breaks the envelope | `qm.dlq.v1`, alert `qp-dlq-messages` |
+
+   The first case shows on the other side. A package matters only once it is registered, and
+   `quant-trading` records that through a transactional outbox, which a crash does not empty. The
+   contract's query then gives that registration a `null` `promoted_at`. It is a question to ask, not a
+   proof of loss. The other causes:
+   - the event still waits in the API's spool;
+   - the registration is older than this event type, or its package did not come from the site;
+   - the promotion's month expired after 12 months, while a `trading.*` event keeps the registration's
+     month for 60;
+   - the registration is dated just before its grant, because two clocks disagree.
+
+   The producer can close the gap without waiting for Kafka: write this event to its spool first,
+   which it already republishes every 30 s.
+
+**Order of deployment**: this change first (`topics-init` creates the topic at the next `deploy.sh`,
+the sink subscribes at its next metadata refresh), then the producer. The other way round loses
+nothing: the events wait in the spool until the topic exists, as in ADR-019.
+
+**Rejected.**
+- *`backtest.promotion` on `qm.audit.backtest.v1`*, as the issue suggests. The choice is close. It would
+  work today with no change at all here: the only consumer of that topic is `audit-sink`,
+  `data-quality` has an explicit list without it, and the API reads the database by type. It would save
+  one line and the order of deployment. Against it: a topic is one schema, so one registry subject
+  (contract §5), and ADR-019 refused to mix subjects once already. That argument is about the future.
+  Payloads are JSON today, and `trading.strategy` already carries two shapes of `event` on one topic,
+  though under one type. What decides is the cost of being wrong: an unneeded topic costs nothing, and
+  a type moved to its own topic later leaves its history on two.
+- *A `trading.*` type*: that domain is `quant-trading`'s (ADR-020 §2), and nothing trades yet.
+- *Key `family_id`*: the same order, since a family has one account, and a special case in the
+  producer's router.
+- *Only the promotions granted*: a refusal is evidence too. A strategy refused five times and granted
+  the sixth is what a reviewer wants to see.
+- *`report_sha256` on a refusal*: the report exists, but nobody receives it, and the join would need one
+  more condition to be right.
+- *No package until Kafka acknowledges*: the platform would become a point of failure for the site.
+- *A view, an alert or a dashboard on registrations without a promotion*: nobody asked for one. The query
+  is in the contract, and a test runs it.
+- *A retention policy of 60 months for this type*, to match the registration's. It would hold every
+  monthly partition with a promotion, everyone's events included. It would matter only for a promotion
+  made in a month without any `trading.*` event. It can still be added before the first one expires.
+
+**Learning note.** Two systems that each keep their own record of the same hand-over can be
+*reconciled*: what one lost, the other shows. That is how a desk finds a missing trade, by comparing its
+book with the broker's, and not by making either system wait for the other. The price is a key that both
+sides copy without touching. A digest that each side computes for itself is not such a key, unless both
+hash the same bytes.

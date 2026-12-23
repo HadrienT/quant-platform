@@ -9,6 +9,8 @@ permissions:
   contents: read
 
 jobs:
+  # Its Postgres is the block of PR #27 word for word, so that the two merge cleanly. Here it
+  # serves sink/tests/test_promotion_event.py.
   make:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
