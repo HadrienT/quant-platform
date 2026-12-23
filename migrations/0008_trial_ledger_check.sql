@@ -115,19 +115,21 @@ COMMENT ON VIEW audit.v_trial_ledger_rows IS
 
 -- One row per finding. `problem` is a closed set (it becomes an alert label); evidence_at is
 -- the time of the latest event that shows the problem. A finding ends when a new event closes
--- it (a lost row sent again) or when its events leave the audit trail, never with time alone,
--- except `ledger_silent` (see there).
+-- it (a lost row sent again; for `ledger_shrunk` and `ledger_altered`, see `healthy`) or when
+-- its events leave the audit trail, never with time alone, except `ledger_silent` (see there).
 CREATE VIEW audit.v_trial_ledger_problems AS
 WITH stated AS (
     SELECT * FROM audit.v_trial_ledger_events WHERE well_formed
 ), version AS (
-    -- Every distinct content stated for a row; n = 1 is the first one.
-    SELECT service, trial_id, family_id, status, previous_hash, row_hash,
+    -- Every distinct content stated for a row; n = 1 is the first one. The family of a failed
+    -- row is not compared: its hash covers it, and whether to state it may change (ADR-023 §3).
+    SELECT service, trial_id, CASE WHEN status = 'completed' THEN family_id END AS family_id,
+           status, previous_hash, row_hash,
            min(occurred_at) AS first_at,
            max(occurred_at) AS last_at,
            row_number() OVER (PARTITION BY service, trial_id ORDER BY min(occurred_at), row_hash) AS n
     FROM stated
-    GROUP BY service, trial_id, family_id, status, previous_hash, row_hash
+    GROUP BY 1, 2, 3, 4, 5, 6
 ), base AS (
     -- The first row the producer is accountable for, and since when. A row sent again on
     -- purpose does not count: a late resend that outlives the months around it makes no gap.
@@ -155,24 +157,40 @@ WITH stated AS (
     FROM known
     WINDOW w AS (PARTITION BY service ORDER BY trial_id)
 ), before AS (
-    -- Each event with the highest row stated more than 5 minutes before it. The margin is for
-    -- a head read just before a concurrent run was recorded and sent just after it.
-    SELECT service, reason, trial_id, occurred_at, src_offset,
+    -- Each event with the highest row stated before it: by the clock, with a margin of 5
+    -- minutes (a head can be read just before a concurrent run is recorded and sent just
+    -- after it), and by Kafka's order (one partition). One alone lies: the clock when it is
+    -- wrong for an hour, the offset when a head waited in the spool while later rows went on.
+    -- `first_hash` is the hash of version n = 1 of the row, without a join.
+    SELECT service, reason, trial_id, occurred_at, src_offset, row_hash, first_broken_id,
+           first_value(row_hash) OVER (
+               PARTITION BY service, trial_id ORDER BY occurred_at, row_hash)        AS first_hash,
            max(trial_id) OVER (
                PARTITION BY service ORDER BY occurred_at
-               RANGE BETWEEN UNBOUNDED PRECEDING AND interval '5 minutes' PRECEDING) AS highest
+               RANGE BETWEEN UNBOUNDED PRECEDING AND interval '5 minutes' PRECEDING) AS dated,
+           max(trial_id) OVER (
+               PARTITION BY service ORDER BY src_offset
+               ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING)                     AS sent
     FROM stated
-), shrunk AS (
-    -- A head below a row stated before it, by the clock AND by Kafka's order (one partition).
-    -- One alone lies: the clock when it is wrong for an hour, the offset when a head waited in
-    -- the spool while later rows went through. `highest` only spares the join when all is well.
-    SELECT h.service, h.trial_id, h.occurred_at, max(s.trial_id) AS highest
-    FROM before h
-    JOIN stated s ON s.service = h.service AND s.trial_id > h.trial_id
-                 AND s.occurred_at < h.occurred_at - interval '5 minutes'
-                 AND s.src_offset < h.src_offset
-    WHERE h.reason = 'head' AND h.highest > h.trial_id
-    GROUP BY h.service, h.trial_id, h.occurred_at, h.src_offset
+), low_head AS (
+    -- The last head of each ledger below a row stated before it. One per ledger: a cut shows in
+    -- every head that follows, it is one finding, and the work must not grow with each head.
+    SELECT DISTINCT ON (service) service, trial_id, occurred_at, src_offset,
+           greatest(dated, sent) AS highest
+    FROM before
+    WHERE reason = 'head' AND trial_id < least(dated, sent)
+    ORDER BY service, src_offset DESC
+), healthy AS (
+    -- The last head of each ledger that says all is well: the ledger verifies, and the row has
+    -- the content stated for it first, which commits to every row before it. It closes
+    -- `ledger_altered`, and `ledger_shrunk` when it is not below the row that was missing. It
+    -- must come after the evidence by the clock and by Kafka's order, like the evidence itself.
+    -- A ledger that is still wrong cannot close them unseen: cut or rewritten and then used,
+    -- it has a row that contradicts the first statement or does not link, and that finding stays.
+    SELECT DISTINCT ON (service) service, trial_id, occurred_at, src_offset
+    FROM before
+    WHERE reason = 'head' AND first_broken_id IS NULL AND row_hash = first_hash
+    ORDER BY service, src_offset DESC
 ), last_statement AS (
     -- An event dated in the future (a wrong clock) must not make a silent ledger look alive.
     SELECT service, max(occurred_at) AS at, max(trial_id) AS trial_id
@@ -217,18 +235,27 @@ FROM version
 WHERE n > 1
 
 UNION ALL
-SELECT service, 'ledger_shrunk', trial_id + 1, NULL, max(occurred_at),
-       'the ledger says its last row is ' || trial_id || ', but row ' || max(highest)
+SELECT l.service, 'ledger_shrunk', l.trial_id + 1, NULL, l.occurred_at,
+       'the ledger says its last row is ' || l.trial_id || ', but row ' || l.highest
        || ' had been stated before'
-FROM shrunk
-GROUP BY service, trial_id
+FROM low_head l
+LEFT JOIN healthy h ON h.service = l.service AND h.trial_id >= l.highest
+                   AND h.occurred_at > l.occurred_at AND h.src_offset > l.src_offset
+WHERE h.service IS NULL
+  -- One same row is before the head by both orders, not one by each.
+  AND EXISTS (SELECT 1 FROM stated s
+              WHERE s.service = l.service AND s.trial_id > l.trial_id
+                AND s.occurred_at < l.occurred_at - interval '5 minutes'
+                AND s.src_offset < l.src_offset)
 
 UNION ALL
-SELECT service, 'ledger_altered', first_broken_id, NULL, max(occurred_at),
-       'the ledger does not verify any more: its own check stops at row ' || first_broken_id
-FROM stated
-WHERE first_broken_id IS NOT NULL
-GROUP BY service, first_broken_id
+SELECT s.service, 'ledger_altered', s.first_broken_id, NULL, max(s.occurred_at),
+       'the ledger does not verify: its own check stops at row ' || s.first_broken_id
+FROM stated s
+LEFT JOIN healthy h ON h.service = s.service
+WHERE s.first_broken_id IS NOT NULL
+GROUP BY s.service, s.first_broken_id, h.occurred_at, h.src_offset
+HAVING (h.occurred_at > max(s.occurred_at) AND h.src_offset > max(s.src_offset)) IS NOT TRUE
 
 UNION ALL
 SELECT c.service, 'run_cites_unknown_row', c.trial_id, c.family_id, c.occurred_at,
@@ -247,15 +274,16 @@ WHERE (c.family_id = ANY (k.families)) IS NOT TRUE
 UNION ALL
 -- Two missed daily heads: from then on nothing new can be found. It ends 30 days after the last
 -- statement, so that a service name used once does not count for ever; but it holds as long as
--- the service went on running backtests after it had stopped stating its ledger.
+-- the service is alive, and so owes a head a day. The sign of life is `http.access`: the API sends
+-- one for each request, its health checks included.
 SELECT l.service, 'ledger_silent', l.trial_id, NULL, now(),
        'last stated at ' || to_char(l.at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') || ' UTC, more than 48 hours ago'
 FROM last_statement l
 WHERE l.at < now() - interval '48 hours'
   AND (l.at > now() - interval '30 days'
        OR EXISTS (SELECT 1 FROM audit.events r
-                  WHERE r.type = 'backtest.run' AND coalesce(r.producer ->> 'service', '') = l.service
-                    AND r.occurred_at BETWEEN l.at + interval '48 hours' AND now()));
+                  WHERE r.type = 'http.access' AND r.producer ->> 'service' = l.service
+                    AND r.occurred_at BETWEEN now() - interval '48 hours' AND now()));
 
 COMMENT ON VIEW audit.v_trial_ledger_problems IS
     'Trial ledger check (ADR-023): one row per disagreement between backtest.trial events, and with backtest.run events. Empty = the statements agree.';

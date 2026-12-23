@@ -469,8 +469,9 @@ groups:
       #   within about a minute once the broker answers) and a sink that catches up one topic before the other.
       # It does not end with time. Once a rewritten ledger has taken one more row, its daily head agrees with itself again
       #   and brings no new evidence, although the ledger is as wrong as before. So a finding holds until an event closes
-      #   it or a person mutes it (docs/RUNBOOK.md, "Trial ledger"). Two exceptions: malformed_event, a producer's bug
-      #   that no event can close, ends after 7 days; ledger_silent carries its own end in the view.
+      #   it (a repaired ledger closes ledger_altered and ledger_shrunk at its next head) or a person mutes it
+      #   (docs/RUNBOOK.md, "Trial ledger"). malformed_event, a producer's bug that no event can close, ends after 7
+      #   days; ledger_silent carries its own end in the view.
       # One alert instance per ledger (producer.service) and kind of problem, a closed set of nine; never per row or
       #   family. page=no: a research ledger wakes nobody. No data is OK: no row is the normal result of the query.
       - uid: qp-trial-ledger

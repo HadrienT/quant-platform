@@ -16,10 +16,12 @@ It works in a database of its own, created and dropped here. The audit database 
 used by mistake: its superuser is refused over TCP, and no other role there may create one.
 """
 
+import copy
 import hashlib
 import json
 import os
 import pathlib
+import random
 import re
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -148,6 +150,14 @@ class Trail:
         self._as("audit_reader")
         return self._conn.execute(query).fetchall()
 
+    def clear(self) -> None:
+        self._as("audit_owner")
+        self._conn.execute("TRUNCATE audit.events")
+
+    def analyze(self) -> None:  # production has autovacuum
+        self._as("audit_owner")
+        self._conn.execute("ANALYZE audit.events")
+
     def problems(self) -> list[tuple]:
         return self.read(
             "SELECT problem, trial_id FROM audit.v_trial_ledger_problems ORDER BY 1, 2"
@@ -215,9 +225,9 @@ def database():
 
 @pytest.fixture
 def trail(database):
-    database.execute("SET ROLE audit_owner")
-    database.execute("TRUNCATE audit.events")
-    return Trail(database)
+    trail = Trail(database)
+    trail.clear()
+    return trail
 
 
 @pytest.fixture
@@ -328,6 +338,9 @@ def test_a_failed_trial_may_state_its_family_or_not(trail, ledger):
     trail.state(ledger.append())
     trail.state(ledger.append(status="failed"))
     trail.state(ledger.append(status="failed"), family_id=FAMILY)
+    # The choice may change: the last failed row, stated again the new way, is no rewrite.
+    trail.head(ledger)
+    assert trail.problems() == []
     trail.state({**ledger.append(), "family_id": None})  # a completed one must
     assert trail.problems() == [("malformed_event", 4)]
 
@@ -502,25 +515,25 @@ def test_any_statement_may_say_that_the_ledger_is_broken(trail, ledger):
 
 
 @pytest.mark.parametrize(
-    "hours, run_after, found",
+    "hours, last_request, found",
     [
         (47, None, {}),
         (49, None, {"ledger_silent": 1}),
         (29 * 24, None, {"ledger_silent": 1}),
         # A service name used once, or retired: it does not count for ever.
         (31 * 24, None, {}),
-        (31 * 24, 1, {}),  # the run of the last row, just after it
-        # The service went on running backtests: its ledger is still owed.
-        (31 * 24, 49, {"ledger_silent": 1}),
+        (31 * 24, 30 * 24, {}),  # it lived a month longer, and is gone since
+        # The API still answers requests: it owes a head a day.
+        (31 * 24, 1, {"ledger_silent": 1}),
     ],
 )
-def test_a_ledger_that_stops_stating_itself(trail, ledger, hours, run_after, found):
+def test_a_ledger_that_stops_stating_itself(trail, ledger, hours, last_request, found):
     # Going quiet stops every new finding, so it is one.
     at = NOW - hours * HOUR
     trail.state(ledger.append(at=at))
-    if run_after:
-        trail.run(None, None, at + run_after * HOUR)
-        trail.write("backtest.run", {"kind": "strategy"}, NOW, "another-service")
+    if last_request:
+        trail.write("http.access", {"route": "/health"}, NOW - last_request * HOUR)
+    trail.write("http.access", {"route": "/health"}, NOW - HOUR, "another-service")
     assert trail.alert() == found
 
 
@@ -539,6 +552,145 @@ def test_the_evidence_of_a_broken_chain_is_the_row_that_shows_it(trail, ledger):
     row = ledger.append()
     trail.state({**row, "previous_hash": "f" * 64})
     assert trail.evidence() == [("broken_chain", row["at"])]
+
+
+# ── A repaired ledger closes its finding, a wrong one never does ─────────────
+
+DAY = 24 * HOUR
+
+
+def test_a_ledger_that_verifies_again(trail, ledger):
+    # A damaged page, then the backup: 290 days later nobody should have to mute it.
+    trail.state(ledger.append(at=NOW - 60 * DAY))
+    trail.head(ledger, NOW - 59 * DAY, first_broken_id=1)
+    trail.head(ledger, NOW - 58 * DAY, first_broken_id=0)
+    assert trail.problems() == [("ledger_altered", 0), ("ledger_altered", 1)]
+    trail.head(ledger)
+    assert trail.problems() == []
+    trail.head(ledger, NOW + HOUR, first_broken_id=1)  # and it opens again
+    assert trail.problems() == [("ledger_altered", 1)]
+
+
+def test_a_wrong_backup_then_the_right_file(trail, ledger):
+    stated(trail, ledger, 5)
+    trail.head(ledger, NOW - 3 * HOUR)
+    old = dict(ledger.row(3))
+    trail.state(old, "head", NOW - 2 * HOUR)
+    assert trail.problems() == [("ledger_shrunk", 4)]
+    trail.head(ledger, NOW - HOUR)
+    assert trail.problems() == []
+
+
+def test_only_a_head_as_high_as_the_missing_row_closes_a_shrunk_ledger(trail, ledger):
+    stated(trail, ledger, 5)
+    trail.state(ledger.row(2), "head", NOW - 2 * HOUR)
+    trail.state(ledger.row(4), "head", NOW - HOUR)  # another backup, still too old
+    trail.state(ledger.row(5), "resent", NOW)  # an event sent again is not the ledger
+    # One incident, one finding: the last head is the one that counts.
+    assert trail.problems() == [("ledger_shrunk", 5)]
+
+
+@pytest.mark.parametrize("late", ["clock", "offset"])
+@pytest.mark.parametrize("wrong", ["altered", "shrunk"])
+def test_a_healthy_head_from_before_the_evidence_closes_nothing(
+    trail, ledger, wrong, late
+):
+    # It waited in the spool, or its clock was ahead: it says nothing of what came next.
+    stated(trail, ledger, 3)
+    bad = (
+        (ledger.row(2), {})
+        if wrong == "shrunk"
+        else (ledger.row(3), {"first_broken_id": 2})
+    )
+    evidence = lambda: trail.state(bad[0], "head", NOW - HOUR, **bad[1])  # noqa: E731
+    if late == "clock":
+        trail.head(ledger, NOW)
+        evidence()
+    else:
+        evidence()
+        trail.head(ledger, NOW - 2 * HOUR)
+    assert [p for p, _ in trail.problems()] == [f"ledger_{wrong}"]
+
+
+def test_a_head_of_another_ledger_closes_nothing(trail, ledger):
+    stated(trail, ledger, 3)
+    trail.head(ledger, NOW - 2 * HOUR, first_broken_id=2)
+    trail.state(ledger.row(2), "head", NOW - 2 * HOUR)
+    other = Ledger()
+    for _ in range(4):
+        trail.state(other.append(), service="another-service")
+    trail.state(other.row(4), "head", NOW, "another-service")
+    assert trail.problems() == [("ledger_altered", 2), ("ledger_shrunk", 3)]
+
+
+def test_a_ledger_that_verifies_after_its_chain_was_recomputed(trail, ledger):
+    # The edit is hidden from verify(), not from us: a head with another content closes nothing.
+    stated(trail, ledger, 3)
+    trail.head(ledger, NOW - 2 * HOUR, first_broken_id=2)
+    ledger.rewrite(2, content="edited")
+    trail.head(ledger)
+    assert trail.problems() == [("ledger_altered", 2), ("rewritten_row", 3)]
+
+
+def test_a_legitimate_restore_that_lost_rows_stays_a_finding(trail, ledger):
+    # Three rows are gone for good and their ids are used again. `ledger_shrunk` ends when the
+    # ledger has outgrown them; the rows it lost do not, and a person mutes them (decision 9).
+    stated(trail, ledger, 6)
+    ledger.truncate(3)
+    ledger.next_id = 4
+    trail.head(ledger, NOW)
+    assert trail.problems() == [("ledger_shrunk", 4)]
+    for i in range(1, 5):
+        trail.state(ledger.append(content=f"new {i}", at=NOW + i * HOUR))
+        trail.head(ledger, NOW + i * HOUR)
+    assert trail.problems() == [("rewritten_row", i) for i in (4, 5, 6)]
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_a_wrong_ledger_is_never_silent_and_a_right_one_always_is(trail, seed):
+    # Any history of runs, cuts, rewrites, edits in place and restores. After each head: is a
+    # row that was stated absent from the ledger or changed in it, or does it not verify?
+    draw, ledger, first = random.Random(seed), Ledger(), {}
+    saved, broken, at, spoiled = copy.deepcopy(ledger.rows), None, NOW - 9 * HOUR, False
+    for step in range(14):
+        at += timedelta(minutes=10)
+        act = draw.choice("run run run cut rewrite edit save restore restore".split())
+        last = ledger.rows[-1]["trial_id"] if ledger.rows else 0
+        if act == "run" or not last:
+            row = ledger.append(content=f"step {step}", at=at)
+            if draw.random() < 0.85:  # else its event is lost
+                trail.state(row)
+                first.setdefault(row["trial_id"], row["row_hash"])
+        elif act == "cut" and last > 1:
+            ledger.truncate(draw.randrange(1, last))
+            if (
+                draw.random() < 0.5
+            ):  # the sequence survives a DELETE, not a rebuilt file
+                ledger.next_id = ledger.rows[-1]["trial_id"] + 1
+        elif act == "rewrite":
+            ledger.rewrite(draw.choice(ledger.rows)["trial_id"], content=f"step {step}")
+            broken = None
+        elif act == "edit":
+            broken = draw.choice(ledger.rows)["trial_id"]
+        elif act == "save" and broken is None:
+            saved = copy.deepcopy(ledger.rows)
+        elif act == "restore" and saved:
+            ledger.rows, broken = copy.deepcopy(saved), None
+            ledger.next_id = saved[-1]["trial_id"] + 1
+        if draw.random() < 0.3:
+            continue  # no head this time: the next one must tell
+        trail.head(ledger, at + timedelta(minutes=6), first_broken_id=broken)
+        first.setdefault(ledger.rows[-1]["trial_id"], ledger.rows[-1]["row_hash"])
+        now = {r["trial_id"]: r["row_hash"] for r in ledger.rows}
+        wrong = broken is not None or any(now.get(i) != h for i, h in first.items())
+        found = trail.problems()
+        assert found or not wrong, (step, act)
+        # What is stated twice differently stays; before that, a right ledger has no finding.
+        spoiled = spoiled or any(p not in CLOSED_BY_A_HEAD for p, _ in found)
+        assert wrong or spoiled or not found, (step, act, found)
+
+
+CLOSED_BY_A_HEAD = {"ledger_shrunk", "ledger_altered"}
 
 
 # ── Wrong clocks ─────────────────────────────────────────────────────────────
@@ -667,6 +819,38 @@ def test_a_malformed_event_stops_alerting_after_a_week(trail, ledger):
     assert trail.alert() == {}
     trail.state(ledger.append(), status="abandoned", at=NOW - 6 * 24 * HOUR)
     assert trail.alert() == {"malformed_event": 1}
+
+
+def test_the_work_grows_with_the_events_and_not_with_their_square(trail):
+    # An emptied ledger started again: every head is below hundreds of rows. Counted in rows
+    # that the plan reads, joins and throws away, so that a busy machine changes nothing.
+    def work(rows: int, heads: int) -> int:
+        trail.clear()
+        old, new = Ledger(), Ledger()
+        for i in range(rows):
+            trail.state(old.append(at=NOW - 9 * DAY + timedelta(minutes=i)))
+            trail.run([i + 1])
+        for i in range(heads):
+            at = NOW - 2 * DAY + timedelta(minutes=10 * i)
+            if i % 2 == 0:  # so half of the heads repeat a row, half do not
+                trail.state(new.append(content=f"new {i}", at=at))
+            trail.head(new, at, first_broken_id=1 if i % 3 else None)
+        trail.analyze()
+        ((plan,),) = trail.read(
+            "EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) "
+            + alert_rule()["data"][0]["model"]["rawSql"]
+        )
+
+        def total(node: dict) -> float:
+            keys = ("Actual Rows", "Rows Removed by Filter")
+            keys += ("Rows Removed by Join Filter", "Rows Removed by Index Recheck")
+            own = sum(node.get(k, 0) for k in keys) * node["Actual Loops"]
+            return own + sum(total(child) for child in node.get("Plans", []))
+
+        return total(plan[0]["Plan"])
+
+    # Three times the events: three times the work when it is linear, nine when it is not.
+    assert work(600, 180) < 4 * work(200, 60)
 
 
 def test_every_dashboard_query_runs_as_the_reader(trail, ledger):

@@ -786,7 +786,7 @@ does anything until `quant-modeling` emits the new event.
 family, failed runs included, because an honest deflated Sharpe ratio needs every trial. It is a
 SQLite file on the API's volume, append-only by triggers, each row holding the SHA-256 of the
 row before it. The audit trail holds one `backtest.run` event per **completed** run, with
-`family_id` and `trial_ids`, no hash, and nothing for a failed run. Issue #24 asks for a check
+`family_id` and `trial_ids`, no hash, and none for a failed run. Issue #24 asks for a check
 that the two agree, as tamper evidence.
 
 What the ledger proves alone is less than it seems. Checked with the producer's own code on a
@@ -844,26 +844,43 @@ alarms, so such rows are shown on the dashboard and are not a finding.
    and the ledger's `owner` key stays out: the ledger was built so that deleting an account makes
    its rows anonymous. `family_id` is another matter: every `backtest.run` of the family carries it
    beside a `username`, so a join names the account. For a completed row that its run cites, this
-   adds nothing, the run says it already. For a **failed trial**, which leaves no `backtest.run`
-   today, it would be a new link, in a table nobody can correct. So a failed row states
-   `family_id: null` (proposed default, **for the maintainer to confirm**). The check loses nothing:
-   a run cites completed rows only, and the row's hash covers the family anyway. What remains, and
-   is accepted: a completed row whose run failed afterwards states a family that no run ties to that
-   row; and the rows around a failed one, or its time, can suggest whose it is: the `http.access`
-   event of the request already holds the username, the route and the status code. Alternatives:
-   - *the family on failed rows too*: the dashboard then counts the failures of each family, and the
-     new link exists for as long as the partition is kept;
-   - *a keyed hash of the family on failed rows* (HMAC, key held by the producer, as for the IP):
-     failures are counted per pseudonym. The check survives as long as the key never changes; a
-     new key would turn every failed row stated again into a `rewritten_row`.
+   adds nothing, the run says it already. For a **failed trial** it would tie the failure to an
+   account, in a table nobody can correct. So a failed row states `family_id: null` (proposed
+   default, **for the maintainer to confirm**). The check loses nothing: the rows a run says it added
+   or reported on are completed ones, and the row's hash covers the family anyway.
 
-   How long any of this is kept: the monthly partition decides, 12 months, or 60 when it holds a
-   `trading.*` event (migration `0007`), whatever the type of the row.
+   **This protects only a part of the failed rows.** The page asks for its reports with
+   `record=false`. The `backtest.run` of such a report carries `ledger_up_to`, the last row of the
+   family, beside the username and the family (`run_report` in `backtest/family.py`, `payload` in
+   `backtest/record.py`). When the family's last run failed, that row is the failed one. The number
+   does not say so, but this event does, by its `status`, and a join gives the account. The page
+   reads the report on screen again after each run, failed ones included, so this is no rare case.
+   The promotion event proposed in PR #29 has the same number, `up_to`. So `null` here protects the
+   failed rows that no report counted last. To protect the others, `ledger_up_to` and `up_to` must
+   change in `quant-modeling` so that they never name a failed row. **Doing only one of the two does
+   not keep failed runs away from accounts.** That change is an option in the producer's list: a
+   report's replay reads the ledger up to this row, so what it would lose must be checked first.
+
+   What remains in any case: a completed row whose run failed afterwards states a family that no run
+   ties to that row; and the rows around a failed one, or its time, can suggest whose it is: the
+   `http.access` event of the request already holds the username, the route and the status code.
+   Alternatives:
+   - *the family on failed rows too*: the dashboard then counts the failures of each family, and
+     every failed row leads to an account, for as long as the partition is kept;
+   - *a keyed hash of the family on failed rows* (HMAC, key held by the producer, as for the IP):
+     failures are counted per pseudonym, for as long as the key does not change.
+
+   The check does not compare the family of a failed row, so this choice can change later without
+   a false `rewritten_row`. How long any of this is kept: the monthly partition decides, 12 months, or
+   60 when it holds a `trading.*` event (migration `0007`), whatever the type of the row.
 4. **The check is SQL in the audit database** (migration `0008`): `audit.v_trial_ledger_problems`,
    one row per finding, nine kinds. Not in `data-quality`, whose counters must never feed anything
    exact (ADR-013 §1). No new service, no new credential: Grafana reads it as `audit_reader`, as
-   for quant-trading (ADR-020 §7). 0.5 s on 5,000 ledger rows and 2 s on 20,000, measured on a
-   throwaway Postgres with 1 CPU and 512 MB, for a rule evaluated every 5 minutes.
+   for quant-trading (ADR-020 §7). It is evaluated every 5 minutes on the audit database's only
+   CPU, so its work must grow with the events and not with their square, a wrong ledger included:
+   a test counts the rows its plan goes through. Measured on a throwaway Postgres with 1 CPU and
+   512 MB: about 0.5 s on 5,000 ledger rows and 2 to 2.5 s on
+   20,000, whether the ledger is intact or was emptied and stated 1,095 times since.
 5. **The chain decides, not the ids.** SQLite documents increasing ids, not consecutive ones. A
    gap is a lost event only when the hashes do not link across it.
 6. **Rows older than the change are not backfilled.** The first row stated commits to all of
@@ -889,13 +906,26 @@ alarms, so such rows are shown on the dashboard and are not a finding.
 9. **Alert `qp-trial-ledger`**, low priority (`page: "no"`), one instance per ledger
    (`producer.service`) and kind. **It does not end with time.** Once a rewritten ledger has taken one
    more row, its daily head agrees with itself again and brings no new evidence, although the
-   ledger is as wrong as before. So a finding holds until an event closes it (a lost row sent
-   again), a person mutes it (runbook), or its events leave the audit trail. Two kinds end by
-   themselves: `malformed_event` after 7 days, a producer's bug that no event can close, and
-   `ledger_silent` 30 days after the last statement, unless the service still runs backtests, so
-   that a service name used once does not count for ever. *Alternative for the maintainer*: every kind
-   ends 7 days after its last evidence. Quieter, since a past incident needs no muting, but a
-   ledger rewritten and then used would go quiet after a week.
+   ledger is as wrong as before. So a finding holds until an event closes it, a person mutes it
+   (runbook), or its events leave the audit trail. What closes what:
+   - a lost row sent again closes `missing_event` and `run_cites_unknown_row`;
+   - a later **healthy head** closes `ledger_altered`, and `ledger_shrunk` if it is at least as high as
+     the row that was missing. Healthy: `verify()` passes, and the row has the hash stated for it
+     first, which commits to every row before it. It must come after the evidence by the clock and
+     by Kafka's order. A ledger cut or rewritten, then used again, can close these two, but not go
+     silent: its new rows contradict the first statements or do not link to them, and that finding
+     stays. A test plays random histories of runs, cuts, rewrites, edits and restores to check it;
+   - `malformed_event` ends after 7 days (a producer's bug, which no event can close), and
+     `ledger_silent` 30 days after the last statement, unless the service is alive. The sign of life is
+     an `http.access` event of the last 48 hours. `backtest.run` would miss an API that runs, states
+     nothing, and has no visitor making a backtest;
+   - **nothing closes `rewritten_row`, `broken_chain` or `wrong_family`.** After a legitimate restore
+     that lost rows, the maintainer mutes the finding again every month until its events expire (12
+     or 60 months). No event can prove that a restore was legitimate, and an event that said so
+     would be written by the API that is being checked.
+
+   *Alternative for the maintainer*: every kind ends 7 days after its last evidence. Quieter, since
+   a past incident needs no muting, but a ledger rewritten and then used would go quiet after a week.
 
 **Order of deployment**: this change first (`topics-init` creates the topic, `audit-migrate`
 applies `0008`), then the producer. If the producer goes back to an older version, `ledger_silent`
@@ -905,13 +935,17 @@ by another migration.
 
 **What it does not cover.**
 - The API writes both the ledger and its statements: a compromised API can lie from the first row
-  on. It cannot take back what it has stated. A trial run outside the site is never seen.
+  on. It cannot take back what it has stated, but it can state a made-up row that bridges a cut:
+  the platform cannot tell that a hash was not computed. The rows cut are then found only by
+  comparing the file with the statements. A trial run outside the site is never seen.
 - On this server one person holds the ledger, the audit database and this repository. The check
   is evidence against an accident, a bug or a compromised API; against that person it only asks for
   two chains to be rewritten instead of one (ADR-015: a superuser can recompute ours).
 - What is not in the chain: the research families, their closures (a family reopened by an edit is
   not seen) and the stored returns. `verify()` compares each stored series with its digest, but
-  not each trial with a series that is still there: a deleted series is not found.
+  not each trial with a series that is still there: a deleted series is not found, and deleting a
+  **damaged** one makes `verify()` pass again, which closes `ledger_altered`. Contract §7 asks for
+  more than `verify()` does today: `null` only when no series is missing either.
 - An emptied ledger has no last row to state. It shows as `ledger_silent` after 48 hours, or at the
   first head after a new run as `ledger_shrunk`, with one `missing_event` for the rows skipped.
 - If Kafka's own volume is lost, its offsets start again at 0 and a cut made right after shows at
