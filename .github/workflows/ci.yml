@@ -9,25 +9,13 @@ permissions:
   contents: read
 
 jobs:
+  # Its Postgres is the block of PR #27 word for word, so that the two merge cleanly. Here it
+  # serves sink/tests/test_promotion_event.py.
   make:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.13"
-          cache: pip
-          cache-dependency-path: requirements*.txt
-      # Same tooling versions as developers: everything is pinned in requirements-dev.txt.
-      - run: pip install -r requirements-dev.txt
-      - run: scripts/make.sh
-
-  # The sink's own code on a real Postgres, the version of qm-audit in docker-compose.yml:
-  # `make` runs the same file, but skips these tests, for want of a database.
-  sink-postgres:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    # A throwaway Postgres for the tests of the SQL checks (scripts/test_trial_ledger_check.py):
+    # the same version as qm-audit in docker-compose.yml.
     services:
       postgres:
         image: postgres:17.6
@@ -45,5 +33,6 @@ jobs:
           python-version: "3.13"
           cache: pip
           cache-dependency-path: requirements*.txt
+      # Same tooling versions as developers: everything is pinned in requirements-dev.txt.
       - run: pip install -r requirements-dev.txt
-      - run: pytest -q sink/tests/test_promotion_event.py
+      - run: scripts/make.sh

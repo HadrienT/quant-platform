@@ -90,7 +90,8 @@ reconstruire. La source de vérité durable est la base d'audit.
 ### `backtest.promotion` (ADR-024, **proposed**: not emitted yet)
 
 `quant-modeling` checks a strategy, then hands out the package that `quant-trading` registers
-(quant-modeling ADR-012). Each request it answers leaves one event, granted or refused.
+(quant-modeling ADR-012). A request leaves one event, whatever its outcome, once the family is
+known to be the account's and to hold the trial.
 
 The payload belongs to `quant-modeling` (`api/app/audit/payloads.py`). The platform stores it
 and checks none of its fields. This section fixes only what a reader who joins the events of the
@@ -108,6 +109,7 @@ two producers relies on.
   "producer":    { "service": "quant-modeling-api", "git_sha": "6e251ca", "lib_build": "a13f09c" },
   "payload": {
     "outcome":              "granted",
+    "reason":               null,
     "family_id":            "5f0c1d6e8a4b4c0f9d2e7b3a1c6d8e90",
     "trial_id":             41,
     "up_to":                53,
@@ -126,11 +128,12 @@ two producers relies on.
 }
 ```
 
-The payload of a refusal (two of its seven checks shown), then of a request that could not be judged:
+The payload of a refusal (two of its seven checks shown), then the two cases without a verdict:
 
 ```json
 {
   "outcome":              "refused",
+  "reason":               null,
   "family_id":            "5f0c1d6e8a4b4c0f9d2e7b3a1c6d8e90",
   "trial_id":             41,
   "up_to":                53,
@@ -146,6 +149,20 @@ The payload of a refusal (two of its seven checks shown), then of a request that
 ```json
 {
   "outcome":              "not_judged",
+  "reason":               "run_failed",
+  "family_id":            "5f0c1d6e8a4b4c0f9d2e7b3a1c6d8e90",
+  "trial_id":             41,
+  "up_to":                53,
+  "strategy_fingerprint": "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae",
+  "report_sha256":        null,
+  "checks":               []
+}
+```
+
+```json
+{
+  "outcome":              "not_judged",
+  "reason":               "not_promotable",
   "family_id":            "5f0c1d6e8a4b4c0f9d2e7b3a1c6d8e90",
   "trial_id":             null,
   "up_to":                null,
@@ -155,24 +172,37 @@ The payload of a refusal (two of its seven checks shown), then of a request that
 }
 ```
 
-| Field | Type | `granted` | `refused` | `not_judged` |
-|---|---|---|---|---|
-| `outcome` | string | every check passed, a package was built | the checks ran, one at least failed | refused before the checks ran (HTTP 422) |
-| `family_id` | string | set | set | set |
-| `trial_id`: the ledger row promoted | integer | set | set | `null` |
-| `up_to`: the last ledger row the report counted | integer | set | set | `null` |
-| `strategy_fingerprint` | string, 64 hex digits | set | set | `null` |
-| `report_sha256`: the package's field of that name | string, 64 hex digits | set | `null`: no package | `null` |
-| `checks`: `key`, `kind`, `passed`, `value`, `threshold` | list | every check | every check | empty |
+| `outcome` | Meaning |
+|---|---|
+| `granted` | every check passed and a package was built. Not that anyone received it. Downloading it again from the page is not a request, and leaves no event |
+| `refused` | the checks ran, and one at least failed |
+| `not_judged` | no verdict was reached. `run_failed`: the report could not be run again (market data missing, an engine's error). `not_promotable`: the row is not one that can be promoted (a grid's column, a failed run, an `up_to` outside the family) |
+
+| Field | Type | `granted` | `refused` | `run_failed` | `not_promotable` |
+|---|---|---|---|---|---|
+| `outcome` | string | set | set | set | set |
+| `reason` | string | `null` | `null`: see `checks` | set | set |
+| `family_id` | string | set | set | set | set |
+| `trial_id`: the ledger row promoted | integer | set | set | set | `null` |
+| `up_to`: the last ledger row the report counted | integer | set | set | set | `null` |
+| `strategy_fingerprint` | string, 64 hex digits | set | set | set | `null` |
+| `report_sha256`: the package's field of that name | string, 64 hex digits | set | `null`: no package | `null` | `null` |
+| `checks`: `key`, `kind`, `passed`, `value`, `threshold` | list | every check | every check | empty | empty |
 
 - **`value` and `threshold` are `null`** when a check compares no number, `value` also when the
   engine could not compute it. A new check is a new element of the list, not a new version.
 - **One event per request.** The same event sent again (spool, Kafka) keeps its `event_id` and its
   `occurred_at`, and is stored once. The same report promoted twice is two requests: two events,
   with the same `report_sha256`.
-- **`username` is the account that asked**, never `null`. A request without an account, or for a
-  family or a trial that this account does not hold (401, 404), leaves no event; nor does one that
-  the server failed to answer (5xx).
+- **No event** for a request that stops before the family is known to be the account's and to hold the
+  trial: no account, invalid parameters, a family or a trial this account does not hold, an engine
+  without reports. The HTTP status does not tell: 422 answers both an invalid parameter, before
+  anyone checks whose family it is, and a request that is `not_judged`.
+- **`username` is the account that asked**, never `null`.
+- **`up_to` can be a failed run.** A grant needs a report that counted every row of the family, so its
+  `up_to` is the family's last row, whatever became of it. `backtest.run` carries the same number, as
+  `ledger_up_to`, beside the same username and family (ADR-024 §6, a choice left to the maintainer).
+  The name here is the one of the package, of the route and of the report.
 - **Left out on purpose**: the script, the family's name and question, the tickers, the sentence
   that explains each check, the hashed IP, and the ledger's `owner` key.
 - **`quant-trading`'s side** is `trading.strategy`, `strategy.registered` (ADR-022). `report_sha256`
@@ -181,7 +211,7 @@ The payload of a refusal (two of its seven checks shown), then of a request that
   `package_sha256` (ADR-024 §5).
 
 Each registered strategy with the promotion it comes from. `promoted_at` is `null` when the audit
-trail holds none:
+trail holds none; ADR-024 §7 lists the reasons, and most are harmless:
 
 ```sql
 SELECT r.occurred_at                       AS registered_at,
