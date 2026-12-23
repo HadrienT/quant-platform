@@ -807,7 +807,7 @@ read in its code (`origin/main`, 5408d50c, 2026-12-23).
    `report_sha256` is `null`, and a registration can never match a refusal. `not_judged`: the family is
    the account's and holds the trial, but no verdict was reached. Its `reason` has two values, which are
    the two ways out of the producer's `promote()`: `run_failed` (the report could not be run again)
-   and `not_promotable` (`NotPromotable`: a grid's column, a failed run, an `up_to` outside the family).
+   and `not_promotable` (`NotPromotable`, for which the contract lists the four causes).
    The rule does not use the HTTP status. FastAPI answers 422 to an invalid parameter before anyone
    checks whose family it is, and that request must leave no event.
 4. **One event per request.** `event_id` identifies the request, not the package. It makes a
@@ -829,19 +829,23 @@ read in its code (`origin/main`, 5408d50c, 2026-12-23).
    is not bound by it; this is the practice, as in ADR-020 §4. What the event ties to that account:
    - *the strategy it wanted to trade, and the verdict*: new, and the purpose of the event;
    - *the family and the promoted trial*: known already, `backtest.run` carries both with the username;
-   - *the last row counted, which can be a failed run*. `every_trial_counted` passes only when `up_to`
-     is the family's last row. When the last run failed, a grant names that row, beside the username
-     and the family. The number does not say that the row failed: the ledger does, and so would the
-     event of PR #27. The link is not new. `backtest.run` already makes it, as `ledger_up_to`, for each
-     report on an earlier trial, and the page sends a promotion only the `up_to` of a report it shows.
-     So `up_to` is stated as it was counted. **Alternative for the maintainer**: `up_to: null` when that
-     row failed. It would hide the number only for a promotion asked outside the page, with no report
-     before it, and the `null` would itself say that the last run failed. To keep failed runs away from
-     accounts, `ledger_up_to` is the field to change first;
+   - *the last row counted, which can be a failed run*, beside the username and the family. A refusal
+     can name one, whichever check failed. So can a grant: `every_trial_counted` passes only when
+     `up_to` is the family's last row, and the last run may have failed. The link is not new:
+     `backtest.run` already makes it, as `ledger_up_to`, for each report on an earlier trial. So `up_to`
+     is stated as it was counted (see below);
    - *a failed run asked for by itself*: no trial is named. `not_promotable` states the family and the
      account. That is a first link between them only when every run of the family failed;
    - *someone else's family*: no. That request leaves no event, so the trail never holds a family next to
      an account that does not own it, nor text typed in a URL.
+
+   **Failed runs, together with PR #27: a choice for the maintainer.** PR #27 leaves the family out of a
+   failed run's row. But `ledger_up_to` of `backtest.run` today, and `up_to` of this event tomorrow, can
+   give that run's row number beside the username and the family. The event of PR #27 says that the row
+   failed, and a join gives the account. Either that `null` is accepted as a partial protection (what is
+   written here), or **both** `ledger_up_to` and `up_to` change in `quant-modeling`, so that neither ever
+   names a failed row. Doing only one of the two does not keep failed runs away from accounts. A
+   report's replay reads the ledger up to `ledger_up_to`: what it would lose must be checked first.
 
    The event outlives the account: 12 months, or 60 when its monthly partition holds a `trading.*`
    event (ADR-020 §4), which is every month in which `quant-trading` runs.

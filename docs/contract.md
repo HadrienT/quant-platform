@@ -176,7 +176,7 @@ The payload of a refusal (two of its seven checks shown), then the two cases wit
 |---|---|
 | `granted` | every check passed and a package was built. Not that anyone received it. Downloading it again from the page is not a request, and leaves no event |
 | `refused` | the checks ran, and one at least failed |
-| `not_judged` | no verdict was reached. `run_failed`: the report could not be run again (market data missing, an engine's error). `not_promotable`: the row is not one that can be promoted (a grid's column, a failed run, an `up_to` outside the family) |
+| `not_judged` | no verdict was reached. `run_failed`: the report could not be run again (market data missing, an engine's error). `not_promotable`: the row is not one that can be promoted (a run of another kind, such as a grid's column; a failed run; an `up_to` that is not a row of the family, or comes before the trial; a recorded request that today's code no longer accepts) |
 
 | Field | Type | `granted` | `refused` | `run_failed` | `not_promotable` |
 |---|---|---|---|---|---|
@@ -199,8 +199,8 @@ The payload of a refusal (two of its seven checks shown), then the two cases wit
   without reports. The HTTP status does not tell: 422 answers both an invalid parameter, before
   anyone checks whose family it is, and a request that is `not_judged`.
 - **`username` is the account that asked**, never `null`.
-- **`up_to` can be a failed run.** A grant needs a report that counted every row of the family, so its
-  `up_to` is the family's last row, whatever became of it. `backtest.run` already carries that number
+- **`up_to` can be a failed run**, in a refusal as in a grant. A grant even requires the family's last
+  row, whatever became of it, since the report must have counted every row. `backtest.run` already carries that number
   for a report on an earlier trial, as `ledger_up_to`, beside the same username and family (ADR-024
   §6, a choice left to the maintainer).
   The name here is the one of the package, of the route and of the report.
