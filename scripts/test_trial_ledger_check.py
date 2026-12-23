@@ -591,36 +591,57 @@ def test_only_a_head_as_high_as_the_missing_row_closes_a_shrunk_ledger(trail, le
 
 
 @pytest.mark.parametrize("late", ["clock", "offset"])
-@pytest.mark.parametrize("wrong", ["altered", "shrunk"])
+@pytest.mark.parametrize("last, broken", [(3, 2), (2, None), (2, 1)])
 def test_a_healthy_head_from_before_the_evidence_closes_nothing(
-    trail, ledger, wrong, late
+    trail, ledger, last, broken, late
 ):
     # It waited in the spool, or its clock was ahead: it says nothing of what came next.
     stated(trail, ledger, 3)
-    bad = (
-        (ledger.row(2), {})
-        if wrong == "shrunk"
-        else (ledger.row(3), {"first_broken_id": 2})
-    )
-    evidence = lambda: trail.state(bad[0], "head", NOW - HOUR, **bad[1])  # noqa: E731
     if late == "clock":
         trail.head(ledger, NOW)
-        evidence()
-    else:
-        evidence()
+    trail.state(ledger.row(last), "head", NOW - HOUR, first_broken_id=broken)
+    if late == "offset":
         trail.head(ledger, NOW - 2 * HOUR)
-    assert [p for p, _ in trail.problems()] == [f"ledger_{wrong}"]
+    expected = [("ledger_altered", broken)] if broken else []
+    expected += [("ledger_shrunk", last + 1)] if last < 3 else []
+    assert trail.problems() == expected
 
 
-def test_a_head_of_another_ledger_closes_nothing(trail, ledger):
+def test_a_late_head_from_the_spool_does_not_hide_a_shrunk_ledger(trail, ledger):
+    # Sent last, but dated before row 3: it is not low by the clock, and changes nothing.
     stated(trail, ledger, 3)
-    trail.head(ledger, NOW - 2 * HOUR, first_broken_id=2)
-    trail.state(ledger.row(2), "head", NOW - 2 * HOUR)
+    trail.state(ledger.row(2), "head", NOW - HOUR)
+    trail.state(ledger.row(2), "head", ledger.row(2)["at"] + timedelta(minutes=1))
+    assert trail.problems() == [("ledger_shrunk", 3)]
+
+
+def test_a_missing_row_dated_ahead_must_come_back_too(trail, ledger):
+    # Row 5 was sent before the cut by a clock ahead of time. Row 4 alone repairs nothing.
+    stated(trail, ledger, 4)
+    trail.state(ledger.append(at=NOW + 5 * HOUR))
+    trail.state(ledger.row(3), "head", NOW - 2 * HOUR)
+    trail.state(ledger.row(4), "head", NOW - HOUR)
+    assert trail.problems() == [("ledger_shrunk", 4)]
+    trail.head(ledger, NOW)
+    assert trail.problems() == []
+
+
+@pytest.mark.parametrize("broken", [None, 2])
+def test_each_ledger_is_repaired_by_its_own_head(trail, ledger, broken):
+    # The other ledger is longer, healthy, and stated before and after this one's evidence.
     other = Ledger()
-    for _ in range(4):
-        trail.state(other.append(), service="another-service")
-    trail.state(other.row(4), "head", NOW, "another-service")
-    assert trail.problems() == [("ledger_altered", 2), ("ledger_shrunk", 3)]
+    for i in range(8):
+        row = other.append(content=f"elsewhere {i}", at=NOW - 20 * HOUR)
+        trail.state(row, service="another-service")
+    stated(trail, ledger, 3)
+    trail.state(
+        ledger.row(3 if broken else 2), "head", NOW - 2 * HOUR, first_broken_id=broken
+    )
+    trail.state(other.row(8), "head", NOW - HOUR, "another-service")
+    found = ("ledger_altered", 2) if broken else ("ledger_shrunk", 3)
+    assert trail.problems() == [found]
+    trail.head(ledger)
+    assert trail.problems() == []
 
 
 def test_a_ledger_that_verifies_after_its_chain_was_recomputed(trail, ledger):

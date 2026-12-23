@@ -879,8 +879,8 @@ alarms, so such rows are shown on the dashboard and are not a finding.
    for quant-trading (ADR-020 §7). It is evaluated every 5 minutes on the audit database's only
    CPU, so its work must grow with the events and not with their square, a wrong ledger included:
    a test counts the rows its plan goes through. Measured on a throwaway Postgres with 1 CPU and
-   512 MB: about 0.5 s on 5,000 ledger rows and 2 to 2.5 s on
-   20,000, whether the ledger is intact or was emptied and stated 1,095 times since.
+   512 MB, on an intact ledger and on one emptied and then stated up to 1,095 times: about 0.5 s
+   for 5,000 ledger rows, 2 to 2.5 s for 20,000.
 5. **The chain decides, not the ids.** SQLite documents increasing ids, not consecutive ones. A
    gap is a lost event only when the hashes do not link across it.
 6. **Rows older than the change are not backfilled.** The first row stated commits to all of
@@ -948,8 +948,9 @@ by another migration.
   more than `verify()` does today: `null` only when no series is missing either.
 - An emptied ledger has no last row to state. It shows as `ledger_silent` after 48 hours, or at the
   first head after a new run as `ledger_shrunk`, with one `missing_event` for the rows skipped.
-- If Kafka's own volume is lost, its offsets start again at 0 and a cut made right after shows at
-  the next run instead of the next head. This repository's own chain has the same limit (ADR-015).
+- If Kafka's own volume is lost, its offsets start again at 0. Until they catch up, a cut shows at the
+  next run instead of the next head, and a repaired ledger does not close its finding. This
+  repository's own chain has the same limit (ADR-015).
 
 **Rejected.**
 - *Hashes added to `backtest.run`*: no topic to create, but no event for a failed run nor for a
