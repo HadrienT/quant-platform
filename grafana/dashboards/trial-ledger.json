@@ -1,0 +1,448 @@
+{
+  "uid": "qp-trial-ledger",
+  "title": "Trial ledger \u2014 backtest trials stated to the audit trail",
+  "description": "quant-modeling's trial ledger against the audit trail (ADR-023), read as audit_reader. Empty until quant-modeling emits backtest.trial.",
+  "tags": [
+    "quant-platform"
+  ],
+  "timezone": "utc",
+  "schemaVersion": 41,
+  "version": 1,
+  "editable": false,
+  "refresh": "5m",
+  "time": {
+    "from": "now-7d",
+    "to": "now"
+  },
+  "templating": {
+    "list": []
+  },
+  "annotations": {
+    "list": []
+  },
+  "panels": [
+    {
+      "type": "row",
+      "title": "State now (whole history, not the time range)",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 1
+      },
+      "id": 1
+    },
+    {
+      "type": "stat",
+      "title": "Findings the alert counts",
+      "description": "Same condition as the alert qp-trial-ledger. 0 also before quant-modeling states its first row. A muted alert does not change this number.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "qm-audit"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "qm-audit"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT count(*) AS findings FROM audit.v_trial_ledger_problems WHERE problem <> 'malformed_event' OR evidence_at > now() - interval '7 days'",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "background"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 1,
+        "w": 5,
+        "h": 4
+      },
+      "id": 2
+    },
+    {
+      "type": "stat",
+      "title": "With evidence in the last 7 days",
+      "description": "Findings shown by an event of the last 7 days. Look here while a kind is muted: a silence hides new findings of that kind too.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "qm-audit"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "qm-audit"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT count(*) AS findings FROM audit.v_trial_ledger_problems WHERE evidence_at > now() - interval '7 days'",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "background"
+      },
+      "gridPos": {
+        "x": 5,
+        "y": 1,
+        "w": 5,
+        "h": 4
+      },
+      "id": 3
+    },
+    {
+      "type": "stat",
+      "title": "Rows stated",
+      "description": "Ledger rows stated to the audit trail, failed trials included. Rows older than the first one stated are covered by its hash, not listed.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "qm-audit"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "qm-audit"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT count(*) AS rows FROM audit.v_trial_ledger_rows",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value"
+      },
+      "gridPos": {
+        "x": 10,
+        "y": 1,
+        "w": 5,
+        "h": 4
+      },
+      "id": 4
+    },
+    {
+      "type": "stat",
+      "title": "Failed trials among them",
+      "description": "A failed trial has a ledger row and no backtest.run event: backtest.trial is its only trace here.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "qm-audit"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "qm-audit"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT count(*) AS failed FROM audit.v_trial_ledger_rows WHERE status = 'failed'",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value"
+      },
+      "gridPos": {
+        "x": 15,
+        "y": 1,
+        "w": 4,
+        "h": 4
+      },
+      "id": 5
+    },
+    {
+      "type": "stat",
+      "title": "Last statement, age",
+      "description": "Time since the ledger last stated a row. It states its last row again at least once a day, so more than 48 hours is a finding (ledger_silent).",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "qm-audit"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "qm-audit"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT extract(epoch FROM now() - max(occurred_at)) AS age FROM audit.v_trial_ledger_events",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 93600
+              },
+              {
+                "color": "red",
+                "value": 172800
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value"
+      },
+      "gridPos": {
+        "x": 19,
+        "y": 1,
+        "w": 5,
+        "h": 4
+      },
+      "id": 6
+    },
+    {
+      "type": "row",
+      "title": "Findings",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "x": 0,
+        "y": 5,
+        "w": 24,
+        "h": 1
+      },
+      "id": 7
+    },
+    {
+      "type": "table",
+      "title": "Findings (whole history)",
+      "description": "One line per disagreement, as long as its events are in the audit trail. What each problem means and what to do: docs/RUNBOOK.md, Trial ledger.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "qm-audit"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "qm-audit"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT evidence_at AS time, problem, service, trial_id, family_id, detail FROM audit.v_trial_ledger_problems ORDER BY evidence_at DESC, trial_id LIMIT 200",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 6,
+        "w": 24,
+        "h": 10
+      },
+      "id": 8
+    },
+    {
+      "type": "row",
+      "title": "The ledger, as stated",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "x": 0,
+        "y": 16,
+        "w": 24,
+        "h": 1
+      },
+      "id": 9
+    },
+    {
+      "type": "table",
+      "title": "Research families",
+      "description": "Rows stated per family. The family is quant-modeling's random id; its name and its owner stay in the ledger. Failed trials do not state their family (ADR-023 \u00a73): they share one line.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "qm-audit"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "qm-audit"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT coalesce(family_id, '(failed trials, family not stated)') AS family, count(*) AS trials, count(*) FILTER (WHERE status = 'failed') AS failed, min(trial_id) AS first_row, max(trial_id) AS last_row, max(stated_at) AS last_stated FROM audit.v_trial_ledger_rows GROUP BY service, family_id ORDER BY last_stated DESC LIMIT 200",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 17,
+        "w": 12,
+        "h": 9
+      },
+      "id": 10
+    },
+    {
+      "type": "table",
+      "title": "Completed rows without a backtest.run event",
+      "description": "For reading, not a finding: a report or a validation that fails after its rows were written leaves such rows. Many of them would mean lost backtest.run events.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "qm-audit"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "qm-audit"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT stated_at AS time, trial_id, family_id FROM audit.v_trial_ledger_rows WHERE status = 'completed' AND run_event_id IS NULL ORDER BY trial_id DESC LIMIT 200",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 17,
+        "w": 12,
+        "h": 9
+      },
+      "id": 11
+    }
+  ]
+}

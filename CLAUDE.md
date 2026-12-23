@@ -106,7 +106,7 @@ Only create a directory when a work package fills it.
 | `scripts/dq_crash_test.sh`, `dq_independence_test.sh`, `alert_e2e.sh`, `ntfy_e2e.sh` | 04 |
 | `.venv/bin/python scripts/registry_test.py` | 05 |
 | `scripts/lab_up.sh` / `lab_down.sh`: disposable lab (work package 06, never production) | 06 |
-| `pytest`: unit tests (sink, `data-quality`, shared code) | 02+ |
+| `pytest`: unit tests (sink, `data-quality`, shared code). With `QP_TEST_PG_DSN` set to a **throwaway** Postgres, also the SQL checks (`scripts/test_trial_ledger_check.py` gives the command); skipped without it, always run by the CI | 02+ |
 | `pip-compile <file>.in`: regenerates the pinned `requirements*.txt` | 02 |
 
 **There is no development stack (ADR-018).** `docker-compose.yml` pins the project and

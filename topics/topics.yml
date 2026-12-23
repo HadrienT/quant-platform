@@ -22,6 +22,9 @@ topics:
   - { name: qm.audit.xva.v1, partitions: 3, retention_ms: 7776000000, cleanup_policy: delete }
   # key: username (or anon:<hash of the ip>) — one backtest run (quant-modeling WP 24).
   - { name: qm.audit.backtest.v1, partitions: 3, retention_ms: 7776000000, cleanup_policy: delete }
+  # key: producer.service — quant-modeling's trial ledger, each row and its last row daily
+  # (ADR-023). One hash chain, so one key and one partition: total order.
+  - { name: qm.audit.trial.v1, partitions: 1, retention_ms: 7776000000, cleanup_policy: delete }
   # key: username — admin actions (site pages); rare, so one partition (total order).
   - { name: qm.audit.admin.v1, partitions: 1, retention_ms: 7776000000, cleanup_policy: delete }
   # quant-trading (ADR-020): one topic per audit type. key: the account — one account's
