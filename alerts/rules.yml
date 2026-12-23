@@ -454,6 +454,64 @@ groups:
           severity: warning
           page: 'no'
 
+  # quant-modeling's trial ledger (ADR-023, issue #24). A group of its own for its interval: the
+  # evidence is permanent, so nothing is lost by looking every 5 minutes instead of 30 s.
+  - orgId: 1
+    name: trial-ledger
+    folder: Quant platform
+    interval: 5m
+    rules:
+
+      # Why this threshold: ANY finding of audit.v_trial_ledger_problems (migration 0008). The view is empty as long as the
+      #   ledger's rows, stated one by one, link to each other and to the backtest.run events; it is empty too as long as
+      #   the producer states nothing, so the rule is silent before quant-modeling emits backtest.trial. `for: 15m`
+      #   covers a row whose event waits in the producer's spool while the next one went through (it is republished
+      #   within about a minute once the broker answers) and a sink that catches up one topic before the other. The 7
+      #   days run from the latest evidence, not from the first: a ledger that is still wrong says so again with its
+      #   daily head and keeps the alert up, a past incident ends a week later and stays on the dashboard. One alert
+      #   instance per kind of problem (a closed set of nine), never per row or family.
+      # page=no: a research ledger wakes nobody. No data is OK: no row at all is the normal result of the query.
+      - uid: qp-trial-ledger
+        title: 'Trial ledger and audit trail disagree'
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: qm-audit
+            model:
+              refId: A
+              datasource: {type: grafana-postgresql-datasource, uid: qm-audit}
+              format: table
+              rawQuery: true
+              editorMode: code
+              rawSql: 'SELECT problem, count(*) AS value FROM audit.v_trial_ledger_problems WHERE evidence_at > now() - interval ''7 days'' GROUP BY problem'
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+              settings: {mode: replaceNN, replaceWithValue: 0}
+              datasource: {type: __expr__, uid: __expr__}
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions: [{evaluator: {type: gt, params: [0]}}]
+              datasource: {type: __expr__, uid: __expr__}
+        noDataState: OK
+        execErrState: Error
+        for: 15m
+        annotations:
+          summary: 'Trial ledger: {{ $labels.problem }}'
+          description: '{{ $values.B }} finding(s) with evidence in the last 7 days: a backtest trial was lost, removed or rewritten. See the Trial ledger dashboard, then docs/RUNBOOK.md, "Trial ledger".'
+        labels:
+          severity: warning
+          page: 'no'
+
   # quant-trading (ADR-020, ADR-021; issues #16, #17). Two sources: the audit trail
   # (what happened, the same records as the post-mortem) and the service's metrics
   # (its state each minute, through node-exporter). The label `page` mirrors the

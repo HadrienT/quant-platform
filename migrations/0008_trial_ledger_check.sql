@@ -1,0 +1,219 @@
+-- The trial ledger check (ADR-023, issue #24; contract §7).
+--
+-- quant-modeling keeps an append-only, hash-chained ledger of every backtest trial, in a
+-- file on its own volume. It states each row here as a `backtest.trial` event, and states
+-- its last row again at least once a day. These views compare what was stated, over
+-- time, with itself and with the `backtest.run` events. They never read the ledger.
+--
+-- Three properties the rest relies on:
+--   - INERT until the producer emits: every finding needs at least one `backtest.trial`
+--     event, and the `backtest.run` events are compared only from the first row stated;
+--   - a row hash commits to its whole past (it covers the previous row's hash), so the
+--     first row stated covers the older rows too, although nobody stated them one by one;
+--   - the chain decides, not the ids: SQLite does not promise consecutive ids, so a gap in
+--     them is a finding only when the hashes do not link across it.
+-- The payload belongs to the producer: a field that is absent or malformed gives NULL and
+-- a `malformed_event` finding, never an SQL error (an error would blind every finding).
+
+-- One row per backtest.trial event, typed.
+CREATE VIEW audit.v_trial_ledger_events AS
+WITH typed AS (
+    SELECT event_id,
+           occurred_at,
+           -- One ledger per producing service: a second ledger under the same name is a
+           -- finding (its rows contradict the first one's), not a new series.
+           coalesce(producer ->> 'service', '')  AS service,
+           payload ->> 'reason'                  AS reason,
+           CASE WHEN payload ->> 'trial_id' ~ '^[1-9][0-9]{0,17}$'
+                THEN (payload ->> 'trial_id')::bigint END        AS trial_id,
+           payload ->> 'family_id'               AS family_id,
+           payload ->> 'status'                  AS status,
+           CASE WHEN payload ->> 'previous_hash' ~ '^[0-9a-f]{64}$'
+                THEN payload ->> 'previous_hash' END             AS previous_hash,
+           CASE WHEN payload ->> 'row_hash' ~ '^[0-9a-f]{64}$'
+                THEN payload ->> 'row_hash' END                  AS row_hash,
+           -- 0 is a legal answer of the ledger's verify(): a stored series no row uses.
+           CASE WHEN payload ->> 'first_broken_id' ~ '^[0-9]{1,18}$'
+                THEN (payload ->> 'first_broken_id')::bigint END AS first_broken_id,
+           payload ? 'first_broken_id'           AS says_broken,
+           payload ->> 'first_broken_id'         AS raw_broken
+    FROM audit.events
+    WHERE type = 'backtest.trial'
+)
+SELECT event_id, occurred_at, service, reason, trial_id, family_id, status,
+       previous_hash, row_hash, first_broken_id,
+       coalesce(
+           reason IN ('recorded', 'head', 'resent')
+           AND trial_id IS NOT NULL
+           AND family_id <> ''
+           AND status IN ('completed', 'failed')
+           AND previous_hash IS NOT NULL
+           AND row_hash IS NOT NULL
+           AND (raw_broken IS NULL OR first_broken_id IS NOT NULL)
+           -- A head that does not say whether the ledger verified must not pass for one that did.
+           AND (reason <> 'head' OR says_broken),
+           false) AS well_formed
+FROM typed;
+
+COMMENT ON VIEW audit.v_trial_ledger_events IS
+    'backtest.trial events, typed (ADR-023). A malformed field is NULL and well_formed is false.';
+
+-- What is known of each ledger row: its content as first stated, and the backtest.run that
+-- added it. A completed row without a run is NOT a finding: a report or a validation that
+-- fails after its rows were written leaves such rows (quant-modeling backtest/family.py).
+CREATE VIEW audit.v_trial_ledger_rows AS
+WITH run AS (
+    SELECT DISTINCT ON (r.service, t.id) r.service, t.id, r.event_id
+    FROM (SELECT event_id, occurred_at, coalesce(producer ->> 'service', '') AS service,
+                 CASE WHEN jsonb_typeof(payload -> 'trial_ids') = 'array'
+                      THEN payload -> 'trial_ids' ELSE '[]'::jsonb END AS added
+          FROM audit.events
+          WHERE type = 'backtest.run') r
+    CROSS JOIN LATERAL jsonb_array_elements_text(r.added) AS t(id)
+    ORDER BY r.service, t.id, r.occurred_at
+), first_stated AS (
+    SELECT DISTINCT ON (service, trial_id)
+           service, trial_id, family_id, status, row_hash, reason, occurred_at AS stated_at
+    FROM audit.v_trial_ledger_events
+    WHERE well_formed
+    ORDER BY service, trial_id, occurred_at, row_hash
+)
+SELECT f.service, f.trial_id, f.family_id, f.status, f.row_hash, f.reason, f.stated_at,
+       run.event_id AS run_event_id
+FROM first_stated f
+LEFT JOIN run ON run.service = f.service AND run.id = f.trial_id::text;
+
+COMMENT ON VIEW audit.v_trial_ledger_rows IS
+    'One row per trial ledger row stated to the audit trail, as first stated, with the backtest.run that added it (ADR-023).';
+
+-- One row per finding. `problem` is a closed set (it becomes an alert label); evidence_at is
+-- the time of the latest event that shows the problem, so that an alert can end a while after
+-- the last evidence while the finding itself stays here as long as the events do.
+CREATE VIEW audit.v_trial_ledger_problems AS
+WITH stated AS (
+    SELECT * FROM audit.v_trial_ledger_events WHERE well_formed
+), version AS (
+    -- Every distinct content stated for a row; n = 1 is the first one.
+    SELECT service, trial_id, family_id, status, previous_hash, row_hash,
+           min(occurred_at) AS first_at,
+           max(occurred_at) AS last_at,
+           row_number() OVER (PARTITION BY service, trial_id ORDER BY min(occurred_at), row_hash) AS n
+    FROM stated
+    GROUP BY service, trial_id, family_id, status, previous_hash, row_hash
+), base AS (
+    -- The first row the producer is accountable for. A row sent again on purpose does not
+    -- move it back: neither a partial resend nor the retention of old months makes a gap.
+    SELECT service, min(trial_id) AS trial_id
+    FROM stated
+    WHERE reason <> 'resent'
+    GROUP BY service
+), linked AS (
+    -- Each row (as first stated) with the last row known before it.
+    SELECT v.*,
+           lag(v.trial_id) OVER w AS before_id,
+           lag(v.first_at) OVER w AS before_at
+    FROM version v
+    WHERE v.n = 1
+    WINDOW w AS (PARTITION BY v.service ORDER BY v.trial_id)
+), broken_link AS (
+    SELECT l.*
+    FROM linked l
+    WHERE l.before_id IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM version p
+                      WHERE p.service = l.service AND p.trial_id = l.before_id
+                        AND p.row_hash = l.previous_hash)
+), head AS (
+    -- Each event with the highest row stated more than 5 minutes before it. The margin is for
+    -- a head read just before a concurrent run was recorded and sent just after it.
+    SELECT service, reason, trial_id, occurred_at, first_broken_id,
+           max(trial_id) OVER (
+               PARTITION BY service ORDER BY occurred_at
+               RANGE BETWEEN UNBOUNDED PRECEDING AND interval '5 minutes' PRECEDING) AS known_before
+    FROM stated
+), cited AS (
+    -- The ledger rows a backtest.run says it added, or was the report of.
+    SELECT r.event_id, r.occurred_at, r.service, r.family_id, c.trial_id
+    FROM (SELECT event_id, occurred_at, coalesce(producer ->> 'service', '') AS service,
+                 payload ->> 'family_id'       AS family_id,
+                 payload ->> 'chosen_trial_id' AS chosen,
+                 CASE WHEN jsonb_typeof(payload -> 'trial_ids') = 'array'
+                      THEN payload -> 'trial_ids' ELSE '[]'::jsonb END AS added
+          FROM audit.events
+          WHERE type = 'backtest.run') r
+    CROSS JOIN LATERAL (
+        SELECT CASE WHEN t.id ~ '^[1-9][0-9]{0,17}$' THEN t.id::bigint END AS trial_id
+        FROM (SELECT jsonb_array_elements_text(r.added) AS id UNION SELECT r.chosen) t
+    ) c
+    JOIN base b ON b.service = r.service AND c.trial_id >= b.trial_id
+)
+SELECT service, 'malformed_event' AS problem, trial_id, family_id, occurred_at AS evidence_at,
+       'event ' || event_id || ' misses a field of contract §7, or holds an invalid one' AS detail
+FROM audit.v_trial_ledger_events
+WHERE NOT well_formed
+
+UNION ALL
+SELECT l.service, 'missing_event', l.before_id + 1, NULL, greatest(l.first_at, l.before_at),
+       'no event states rows ' || (l.before_id + 1) || ' to ' || (l.trial_id - 1)
+       || ', and row ' || l.trial_id || ' does not follow row ' || l.before_id
+FROM broken_link l
+JOIN base b ON b.service = l.service AND l.before_id >= b.trial_id
+WHERE l.trial_id > l.before_id + 1
+
+UNION ALL
+SELECT service, 'broken_chain', trial_id, family_id, greatest(first_at, before_at),
+       'its previous_hash is not the hash stated for row ' || before_id
+FROM broken_link
+WHERE trial_id = before_id + 1
+
+UNION ALL
+SELECT service, 'broken_chain', trial_id, family_id, first_at,
+       'the first row of a ledger has a previous_hash of zeros, this one does not'
+FROM version
+WHERE n = 1 AND trial_id = 1 AND previous_hash <> repeat('0', 64)
+
+UNION ALL
+SELECT service, 'rewritten_row', trial_id, family_id, last_at,
+       'stated with another content than the first time (version ' || n || ')'
+FROM version
+WHERE n > 1
+
+UNION ALL
+SELECT service, 'ledger_shrunk', trial_id + 1, NULL, max(occurred_at),
+       'the ledger says its last row is ' || trial_id || ', but row ' || max(known_before)
+       || ' had been stated before'
+FROM head
+WHERE reason = 'head' AND known_before > trial_id
+GROUP BY service, trial_id
+
+UNION ALL
+SELECT service, 'ledger_altered', first_broken_id, NULL, max(occurred_at),
+       'the ledger does not verify any more: its own check stops at row ' || first_broken_id
+FROM head
+WHERE first_broken_id IS NOT NULL
+GROUP BY service, first_broken_id
+
+UNION ALL
+SELECT c.service, 'run_cites_unknown_row', c.trial_id, c.family_id, c.occurred_at,
+       'backtest.run ' || c.event_id || ' cites a row that no event states'
+FROM cited c
+WHERE NOT EXISTS (SELECT 1 FROM version v WHERE v.service = c.service AND v.trial_id = c.trial_id)
+
+UNION ALL
+SELECT c.service, 'wrong_family', c.trial_id, c.family_id, c.occurred_at,
+       'backtest.run ' || c.event_id || ' puts the row in another family than the ledger does'
+FROM cited c
+WHERE EXISTS (SELECT 1 FROM version v WHERE v.service = c.service AND v.trial_id = c.trial_id)
+  AND NOT EXISTS (SELECT 1 FROM version v WHERE v.service = c.service AND v.trial_id = c.trial_id
+                    AND v.family_id = c.family_id)
+
+UNION ALL
+-- Two missed daily heads. Without this, a producer that stops stating its ledger would
+-- also stop every finding above.
+SELECT service, 'ledger_silent', max(trial_id), NULL, now(),
+       'last stated at ' || to_char(max(occurred_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') || ' UTC, more than 48 hours ago'
+FROM stated
+GROUP BY service
+HAVING max(occurred_at) < now() - interval '48 hours';
+
+COMMENT ON VIEW audit.v_trial_ledger_problems IS
+    'Trial ledger check (ADR-023): one row per disagreement between backtest.trial events, and with backtest.run events. Empty = no evidence of a lost, removed or rewritten row.';
