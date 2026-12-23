@@ -64,7 +64,7 @@ out="$(migrate)"
 n_files="$(find migrations -name '*.sql' | wc -l)"
 if grep -q "migrations: applied=$n_files" <<<"$out"; then ok "all $n_files migrations applied"; else ko "unexpected: $out"; fi
 if grep -q "partitions created: 7" <<<"$out"; then ok "7 monthly partitions created (3 back, current, 3 ahead)"; else ko "partitions: $out"; fi
-expect "5 views" "$(admin -c "SELECT count(*) FROM pg_views WHERE schemaname = 'audit'")" "5"
+expect "9 views (4 of them the trial ledger check, 0008)" "$(admin -c "SELECT count(*) FROM pg_views WHERE schemaname = 'audit'")" "9"
 expect "3 non-superuser roles" "$(admin -c "SELECT count(*) FROM pg_roles WHERE rolname IN ('audit_owner','audit_writer','audit_reader') AND NOT rolsuper")" "3"
 expect "applied versions recorded" "$(admin -c "SELECT count(*) FROM audit.schema_migrations")" "$n_files"
 

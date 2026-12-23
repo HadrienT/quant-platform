@@ -209,7 +209,7 @@ crosses the boundary is a **statement** of each row, in an event of type `backte
   "type":        "backtest.trial",
   "version":     1,
   "occurred_at": "2027-01-04T09:12:45.120Z",
-  "request_id":  "req_01J8ZK3V9Q",
+  "request_id":  null,
   "trace_id":    null,
   "username":    null,
   "producer":    { "service": "quant-modeling-api", "git_sha": "6e251ca", "lib_build": "a13f09c" },
@@ -236,8 +236,9 @@ crosses the boundary is a **statement** of each row, in an event of type `backte
 | `kind`, `recorded_at` | for the reader; the check does not use them |
 
 - **What the event leaves out, on purpose**: the script, the request, the error text and the
-  ledger's `owner` key. `username` is `null`, although a user made the run: the ledger names
-  nobody, so that deleting an account leaves its rows anonymous, and this event must not undo that.
+  ledger's `owner` key. `username`, `request_id` and `trace_id` are `null`, although a user made
+  the run: the ledger names nobody, so that deleting an account leaves its rows anonymous. A
+  `request_id` would undo that as surely as a name, since the `http.access` event has both.
 - **One ledger per `producer.service`.** A second ledger under the same name (a volume lost and
   recreated, a development API pointed at production) contradicts the first one and is reported.
 - **No backfill is asked for.** The first row stated commits to all the rows before it.

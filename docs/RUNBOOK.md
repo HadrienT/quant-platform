@@ -288,6 +288,30 @@ Setting it up in production (once):
 To rotate a leaked topic: new name, resubscribe, steps 3 and 4. To silence alerts for a
 while, mute the topic in the app; to stop them, empty `NTFY_URL` and redeploy.
 
+### Trial ledger (alert `qp-trial-ledger`, ADR-023)
+
+*Proposed, and silent until `quant-modeling` emits `backtest.trial`.* The dashboard **Trial
+ledger** (uid `qp-trial-ledger`) lists the findings; the same list in SQL is
+`SELECT * FROM audit.v_trial_ledger_problems ORDER BY evidence_at DESC`. The alert is low
+priority and ends 7 days after the last evidence; the finding stays on the dashboard as long as
+its events do. **Nothing is ever corrected in the audit database**: a finding is closed by a new
+event, or it stays as the record of what happened.
+
+| `problem` | What was seen | What to do |
+|---|---|---|
+| `missing_event` | rows with no event between two rows whose hashes do not link | Look at the producer's spool first (API dashboard, "Audit spool depth"): it may still hold them. If not, the event was lost: have `quant-modeling` send the row again (`reason: resent`). Its hash must link on both sides, so a changed row cannot pass for the lost one |
+| `run_cites_unknown_row` | a `backtest.run` cites a row that no event states | The same. The next start of the API states the last row again, which is often the one |
+| `ledger_shrunk` | the ledger's last row is older than a row already stated | Rows were removed from the end, or the file was restored from an older backup. Compare with the backup of the data volume |
+| `rewritten_row` | one row, two contents | A row at or before this one was changed and the chain recomputed; or a second ledger speaks under the same name (volume recreated, development API on production's Kafka) |
+| `broken_chain` | a row does not follow the row before it | Rows were removed or changed between the two |
+| `ledger_altered` | the ledger's own `verify()` fails | A row was edited in place. The number is the first bad row (0: a stored series no row uses) |
+| `wrong_family` | a run and the ledger disagree on the family of a row | A bug in the producer, or an edited row |
+| `ledger_silent` | no statement for 48 hours | The API is down, or it stopped stating its ledger: every other check is blind meanwhile |
+| `malformed_event` | a `backtest.trial` event that breaks contract §7 | A bug in the producer |
+
+A family's count of trials (the N of the deflated Sharpe ratio) is not to be trusted from the row
+named by `ledger_shrunk`, `rewritten_row`, `broken_chain` or `ledger_altered` on, until explained.
+
 **Changer une configuration** (`prometheus/`, `loki/`, `tempo/`, `otel/`, `grafana/`,
 `alerts/`, `akhq/`) : `deploy.sh` hache ces fichiers et recrée
 **uniquement** les services dont la configuration a changé. Un simple `docker compose up -d`
