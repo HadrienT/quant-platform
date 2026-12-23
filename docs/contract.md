@@ -56,6 +56,7 @@ façon idempotente par `scripts/`.
 | `qm.audit.xva.v1` | `username` (or `anon:<ip hash>`) | 3 | 90 d | `xva.valuation`: one xVA run, enough to replay it (ADR-019) |
 | `qm.audit.backtest.v1` | `username` (or `anon:<ip hash>`) | 3 | 90 d | `backtest.run`: one backtest run (ADR-019) |
 | `qm.audit.admin.v1` | `username` | 1 | 90 d | `admin.site_pages`: an admin action on the site pages (ADR-019) |
+| `qm.audit.promotion.v1` | `username` | 1 | 90 d | `backtest.promotion`: a strategy's promotion to quant-trading, granted or refused (below, ADR-024, **proposed**) |
 | `qm.trading.decision.v1` | account | 3 | 90 d | `trading.decision`: a strategy decision, its inputs and wheel builds (ADR-020) |
 | `qm.trading.order.v1` | account | 3 | 90 d | `trading.order`: each order state change, with the client order id |
 | `qm.trading.execution.v1` | account | 3 | 90 d | `trading.execution`: each execution, correction (bust) and commission |
@@ -85,6 +86,125 @@ republie tel quel, avec en-têtes : `dlq.source.topic`, `dlq.source.partition`,
 
 **Kafka n'est pas l'archive.** Rétention de 90 j : assez pour rejouer et
 reconstruire. La source de vérité durable est la base d'audit.
+
+### `backtest.promotion` (ADR-024, **proposed**: not emitted yet)
+
+`quant-modeling` checks a strategy, then hands out the package that `quant-trading` registers
+(quant-modeling ADR-012). Each request leaves one event, granted or refused.
+
+The payload belongs to `quant-modeling` (`api/app/audit/payloads.py`). The platform stores it
+and checks none of its fields. This section fixes only what a reader who joins the events of the
+two producers relies on.
+
+```json
+{
+  "event_id":    "0198f2c4-7b1e-7a3d-9f10-2a6c5e8d4b71",
+  "type":        "backtest.promotion",
+  "version":     1,
+  "occurred_at": "2027-01-04T09:12:45.120Z",
+  "request_id":  "req_01J8ZK3V9Q",
+  "trace_id":    "4bf92f3577b34da6a3ce929d0e0e4736",
+  "username":    "hadrien",
+  "producer":    { "service": "quant-modeling-api", "git_sha": "6e251ca", "lib_build": "a13f09c" },
+  "payload": {
+    "outcome":              "granted",
+    "family_id":            "5f0c1d6e8a4b4c0f9d2e7b3a1c6d8e90",
+    "trial_id":             41,
+    "up_to":                53,
+    "strategy_fingerprint": "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae",
+    "report_sha256":        "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+    "checks": [
+      { "key": "deflated_sharpe_ratio", "kind": "criterion", "passed": true, "value": 0.9731, "threshold": 0.95 },
+      { "key": "probability_of_backtest_overfitting", "kind": "criterion", "passed": true, "value": 0.0312, "threshold": 0.05 },
+      { "key": "minimum_track_record_length", "kind": "criterion", "passed": true, "value": 2.41, "threshold": 9.98 },
+      { "key": "every_trial_counted", "kind": "integrity", "passed": true, "value": 0.0, "threshold": 0.0 },
+      { "key": "reproduced", "kind": "integrity", "passed": true, "value": null, "threshold": null },
+      { "key": "engine_build", "kind": "integrity", "passed": true, "value": null, "threshold": null },
+      { "key": "script", "kind": "integrity", "passed": true, "value": null, "threshold": null }
+    ]
+  }
+}
+```
+
+The payload of a refusal (two of its seven checks shown), then of a request that could not be judged:
+
+```json
+{
+  "outcome":              "refused",
+  "family_id":            "5f0c1d6e8a4b4c0f9d2e7b3a1c6d8e90",
+  "trial_id":             41,
+  "up_to":                53,
+  "strategy_fingerprint": "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae",
+  "report_sha256":        null,
+  "checks": [
+    { "key": "deflated_sharpe_ratio", "kind": "criterion", "passed": true, "value": 0.9731, "threshold": 0.95 },
+    { "key": "probability_of_backtest_overfitting", "kind": "criterion", "passed": false, "value": 0.58, "threshold": 0.05 }
+  ]
+}
+```
+
+```json
+{
+  "outcome":              "not_judged",
+  "family_id":            "5f0c1d6e8a4b4c0f9d2e7b3a1c6d8e90",
+  "trial_id":             null,
+  "up_to":                null,
+  "strategy_fingerprint": null,
+  "report_sha256":        null,
+  "checks":               []
+}
+```
+
+| Field | Type | `granted` | `refused` | `not_judged` |
+|---|---|---|---|---|
+| `outcome` | string | every check passed, a package was built | the checks ran, one at least failed | refused before the checks ran (HTTP 422) |
+| `family_id` | string | set | set | set |
+| `trial_id`: the ledger row promoted | integer | set | set | `null` |
+| `up_to`: the last ledger row the report counted | integer | set | set | `null` |
+| `strategy_fingerprint` | string, 64 hex digits | set | set | `null` |
+| `report_sha256`: the package's field of that name | string, 64 hex digits | set | `null`: no package | `null` |
+| `checks`: `key`, `kind`, `passed`, `value`, `threshold` | list | every check | every check | empty |
+
+- **`value` and `threshold` are `null`** when a check compares no number, `value` also when the
+  engine could not compute it. A new check is a new element of the list, not a new version.
+- **One event per request.** The same event sent again (spool, Kafka) keeps its `event_id` and its
+  `occurred_at`, and is stored once. The same report promoted twice is two requests: two events,
+  with the same `report_sha256`.
+- **`username` is the account that asked**, never `null`. A request without an account, or for a
+  family or a trial that this account does not hold (401, 404), leaves no event; nor does one that
+  the server failed to answer (5xx).
+- **Left out on purpose**: the script, the family's name and question, the tickers, the sentence
+  that explains each check, the hashed IP, and the ledger's `owner` key.
+- **`quant-trading`'s side** is `trading.strategy`, `strategy.registered` (ADR-022). `report_sha256`
+  is the same field in both events, and `strategy_fingerprint` is its `event.fingerprint`. The
+  fingerprint alone is not enough: one script can have several reports. Do not join on
+  `package_sha256` (ADR-024 §5).
+
+Each registered strategy with the promotion it comes from. `promoted_at` is `null` when the audit
+trail holds none:
+
+```sql
+SELECT r.occurred_at                       AS registered_at,
+       r.payload #>> '{event,name}'        AS strategy,
+       r.payload #>> '{event,fingerprint}' AS strategy_fingerprint,
+       p.occurred_at                       AS promoted_at,
+       p.username                          AS promoted_by
+FROM audit.events r
+LEFT JOIN LATERAL (
+    SELECT occurred_at, username
+    FROM audit.events
+    WHERE type = 'backtest.promotion'
+      AND payload ->> 'outcome' = 'granted'
+      AND payload ->> 'report_sha256' = r.payload #>> '{event,report_sha256}'
+      AND payload ->> 'strategy_fingerprint' = r.payload #>> '{event,fingerprint}'
+      AND occurred_at <= r.occurred_at
+    ORDER BY occurred_at DESC
+    LIMIT 1
+) p ON true
+WHERE r.type = 'trading.strategy'
+  AND r.payload ->> 'book_event_type' = 'strategy.registered'
+ORDER BY r.occurred_at DESC;
+```
 
 ## 3. Rôles et schéma de la base d'audit
 
