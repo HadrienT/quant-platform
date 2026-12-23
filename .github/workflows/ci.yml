@@ -12,6 +12,18 @@ jobs:
   make:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    # A throwaway Postgres for the tests of the SQL checks (scripts/test_trial_ledger_check.py):
+    # the same version as qm-audit in docker-compose.yml.
+    services:
+      postgres:
+        image: postgres:17.6
+        env:
+          POSTGRES_PASSWORD: throwaway
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 2s --health-timeout 5s --health-retries 30
+    env:
+      QP_TEST_PG_DSN: postgresql://postgres:throwaway@127.0.0.1:5432/postgres
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
