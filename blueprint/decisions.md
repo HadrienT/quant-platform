@@ -814,13 +814,13 @@ read in its code (`origin/main`, 5408d50c, 2026-12-23).
    `strategy.registered` carries (issue #22), with the fingerprint. The contract gives the query.
    *Not `package_sha256`*, although both sides have a field of that name. The page downloads the
    package through JavaScript, which writes `0.0` as `0`, and every granted package holds such a
-   number. Measured with the producer's `canonical_json` and Node 20: the digest of the downloaded
-   file, canonical or not, is not the one the server computed. `report_sha256` escapes this only
+   number. Measured on a small synthetic package, with the producer's `canonical_json` and Node 20: the
+   digest of the downloaded file, canonical or not, is not the one the server computed. `report_sha256` escapes this only
    because it is copied, not computed again. **To confirm in `quant-trading`**, whose code was not
    read for this ADR.
 6. **The event names the person, on purpose.** `username` is the account that asked, never `null`. A
-   promotion is an act someone answers for, like a kill switch (ADR-020 §5) or an admin action. Desks
-   must do it: Delegated Regulation (EU) 2017/589 (RTS 6), Art. 5(7), asks for records that tell who
+   promotion is an act someone answers for, like a kill switch (ADR-020 §5) or an admin action.
+   Investment firms must record it: Delegated Regulation (EU) 2017/589 (RTS 6), Art. 5(7), asks for records that tell who
    made and who approved a material change to trading software. A paper account is not bound by it;
    this is the practice, as in ADR-020 §4. What the event ties to that account:
    - *the family and the promoted trial*: known already, `backtest.run` carries both with the username.
