@@ -90,7 +90,7 @@ reconstruire. La source de vérité durable est la base d'audit.
 ### `backtest.promotion` (ADR-024, **proposed**: not emitted yet)
 
 `quant-modeling` checks a strategy, then hands out the package that `quant-trading` registers
-(quant-modeling ADR-012). Each request leaves one event, granted or refused.
+(quant-modeling ADR-012). Each request it answers leaves one event, granted or refused.
 
 The payload belongs to `quant-modeling` (`api/app/audit/payloads.py`). The platform stores it
 and checks none of its fields. This section fixes only what a reader who joins the events of the

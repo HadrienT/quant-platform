@@ -785,10 +785,11 @@ each other.
 
 **Context.** `quant-modeling` promotes a strategy from a report of a research family (its ADR-012).
 It runs the report again, applies seven checks (three statistical criteria, four integrity checks)
-and, when all pass, returns the package that `quant-trading` registers. It records nothing: not the
-grant, not the refusal, not who asked. The audit trail holds the two ends, `backtest.run` before and
-`trading.strategy` after, and nothing between them. The facts on the producer below were read in
-its code (`origin/main`, 5408d50c, 2026-12-23).
+and, when all pass, returns the package that `quant-trading` registers. The only trace is the
+request's `http.access` event: an account, a route without its ids, and a status 200 that is the same
+for a grant and for a refusal. The audit trail holds the two ends, `backtest.run` before and
+`trading.strategy` after, and not the decision between them. The facts on the producer below were
+read in its code (`origin/main`, 5408d50c, 2026-12-23).
 
 **Decision.**
 
@@ -822,7 +823,9 @@ its code (`origin/main`, 5408d50c, 2026-12-23).
    must do it: Delegated Regulation (EU) 2017/589 (RTS 6), Art. 5(7), asks for records that tell who
    made and who approved a material change to trading software. A paper account is not bound by it;
    this is the practice, as in ADR-020 §4. What the event ties to that account:
-   - *the family and the promoted trial*: known already, `backtest.run` carries both with the username;
+   - *the family and the promoted trial*: known already, `backtest.run` carries both with the username.
+     The exception is a family whose every run failed: a `not_judged` event is its first link to the
+     account;
    - *the strategy it wanted to trade, and the verdict*: new, and the purpose of the event;
    - *a failed trial*: **no**. A failed run leaves no `backtest.run`, and the ledger is built so that
      its rows name nobody once the account is deleted. A promotion refused because the trial failed

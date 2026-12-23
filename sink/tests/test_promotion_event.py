@@ -215,6 +215,7 @@ def test_a_redelivery_is_stored_once_and_a_second_request_is_a_second_row(
     assert again["payload"] == first["payload"]
     trail.deliver(again, offset=8)
     assert trail.ids() == [first["event_id"], again["event_id"]]
+    assert trail.dead_letters.sent == []  # a duplicate is not an error
 
 
 @pytest.mark.parametrize(
