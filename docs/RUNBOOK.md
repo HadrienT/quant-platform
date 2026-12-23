@@ -369,6 +369,8 @@ from `blackbox` (every 30 s):
 | `market-db` | `data-ingest-postgres:5432`, TCP connect | critical |
 | `deribit-boards` | `deribit-recorder:8080/health/boards` (data-ingest): an option board in the last 15 minutes | recorder |
 | `deribit-trades` | `deribit-recorder:8080/health/trades` (data-ingest): the trades are up to date | recorder |
+| `capture-feed` | `order-book-capture:8080/health/feed` (data-ingest): an order book event in the last 3 minutes | recorder |
+| `capture-day` | `order-book-capture:8080/health/day` (data-ingest): today lacks less than 5 minutes. Down until midnight UTC once it does, with a reminder every 4 hours, even if the recording is back | recorder |
 
 Alert `qp-probe-critical` fires after 2 minutes down and go to ntfy
 (§8). Alert `qp-recorder-late` does the same after 5 minutes for the tier `recorder`, at low
