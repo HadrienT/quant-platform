@@ -229,16 +229,21 @@ crosses the boundary is a **statement** of each row, in an event of type `backte
 
 | Field | Rule |
 |---|---|
-| `reason` | `recorded`: the row was just written, one event per row, in the order of the rows, after the ledger's commit. `head`: the ledger's **last** row, read again; at every start of the API and at least once every 24 hours. `resent`: a row whose event was lost, sent again on purpose |
-| `trial_id`, `family_id`, `status` | the row's own; `status` is `completed` or `failed` |
+| `reason` | `recorded`: the row was just written, one event per row, in the order of the rows, after the ledger's commit. `head`: the ledger's **last** row, read again; at every start of the API and at least once every 24 hours. `resent`: a row whose event was lost, or never acknowledged, sent again |
+| `trial_id`, `status` | the row's own; `status` is `completed` or `failed` |
+| `family_id` | the row's own when `status` is `completed`; **`null` when it is `failed`** (below) |
 | `previous_hash`, `row_hash` | the row's own, 64 lowercase hexadecimal digits, **read from the ledger**, never recomputed for the event |
-| `first_broken_id` | required on a `head`: what the ledger's `verify()` answers just before, `null` when the whole chain holds |
+| `first_broken_id` | required on a `head`, allowed on the others: what the ledger's `verify()` answers just before, `null` when the whole chain holds |
 | `kind`, `recorded_at` | for the reader; the check does not use them |
 
 - **What the event leaves out, on purpose**: the script, the request, the error text and the
   ledger's `owner` key. `username`, `request_id` and `trace_id` are `null`, although a user made
   the run: the ledger names nobody, so that deleting an account leaves its rows anonymous. A
   `request_id` would undo that as surely as a name, since the `http.access` event has both.
+- **`family_id` can lead to a name**, because each `backtest.run` carries it beside a `username`. For
+  a completed run that is known already. A failed run leaves no such event, so its row must not
+  state its family: that would tie the failure to an account, and nothing here can be corrected
+  afterwards (ADR-023 §3, a choice left to the maintainer).
 - **One ledger per `producer.service`.** A second ledger under the same name (a volume lost and
   recreated, a development API pointed at production) contradicts the first one and is reported.
 - **No backfill is asked for.** The first row stated commits to all the rows before it.

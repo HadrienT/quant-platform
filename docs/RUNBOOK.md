@@ -292,25 +292,38 @@ while, mute the topic in the app; to stop them, empty `NTFY_URL` and redeploy.
 
 *Proposed, and silent until `quant-modeling` emits `backtest.trial`.* The dashboard **Trial
 ledger** (uid `qp-trial-ledger`) lists the findings; the same list in SQL is
-`SELECT * FROM audit.v_trial_ledger_problems ORDER BY evidence_at DESC`. The alert is low
-priority and ends 7 days after the last evidence; the finding stays on the dashboard as long as
-its events do. **Nothing is ever corrected in the audit database**: a finding is closed by a new
-event, or it stays as the record of what happened.
+`SELECT * FROM audit.v_trial_ledger_problems ORDER BY evidence_at DESC`. **Nothing is ever
+corrected in the audit database**: a finding is closed by a new event, or it stays as the record of
+what happened.
+
+**The alert does not end by itself** (low priority, a reminder every 4 hours), because a ledger that
+was rewritten and then used looks consistent again and is still wrong. Two exceptions:
+`malformed_event` stops after 7 days, `ledger_silent` 30 days after the last statement unless the
+service still runs backtests. When a finding is understood and nothing can close it, **mute it**:
+Grafana, *Alerting → Silences → Create silence*, with the matchers
+`alertname = Trial ledger and audit trail disagree`, `service = …` and `problem = …`, an end date, and
+the explanation as the comment. A silence covers the whole kind for that ledger, **new findings
+included**: note how many there were, give it an end (a month, not a year), and look at the
+dashboard's "With evidence in the last 7 days" meanwhile. Silences live in Grafana's volume, not in
+git: after a `down -v` the alert comes back, which is the safe side.
 
 | `problem` | What was seen | What to do |
 |---|---|---|
 | `missing_event` | rows with no event between two rows whose hashes do not link | Look at the producer's spool first (API dashboard, "Audit spool depth"): it may still hold them. If not, the event was lost: have `quant-modeling` send the row again (`reason: resent`). Its hash must link on both sides, so a changed row cannot pass for the lost one |
 | `run_cites_unknown_row` | a `backtest.run` cites a row that no event states | The same. The next start of the API states the last row again, which is often the one |
-| `ledger_shrunk` | the ledger's last row is older than a row already stated | Rows were removed from the end, or the file was restored from an older backup. Compare with the backup of the data volume |
+| `ledger_shrunk` | the ledger's last row is older than a row already stated | Rows were removed from the end, or the file was restored from an older backup. Compare with the backup of the data volume. At row 2 with a `missing_event`: the file was emptied or lost, and a new one started at row 1 |
 | `rewritten_row` | one row, two contents | A row at or before this one was changed and the chain recomputed; or a second ledger speaks under the same name (volume recreated, development API on production's Kafka) |
 | `broken_chain` | a row does not follow the row before it | Rows were removed or changed between the two |
 | `ledger_altered` | the ledger's own `verify()` fails | A row was edited in place. The number is the first bad row (0: a stored series no row uses) |
-| `wrong_family` | a run and the ledger disagree on the family of a row | A bug in the producer, or an edited row |
-| `ledger_silent` | no statement for 48 hours | The API is down, or it stopped stating its ledger: every other check is blind meanwhile |
+| `wrong_family` | a run names a family that no event states for the row | A bug in the producer, or an edited row; also a run that cites a failed row, which states no family |
+| `ledger_silent` | no statement for 48 hours | Nothing new can be found meanwhile. The API is down; or Kafka was, and the finding closes itself once the spool is republished; or the ledger is empty and has no last row to state; or the API stopped stating it. For a service that is retired, nothing to do: it ends after 30 days |
 | `malformed_event` | a `backtest.trial` event that breaks contract §7 | A bug in the producer |
 
-A family's count of trials (the N of the deflated Sharpe ratio) is not to be trusted from the row
-named by `ledger_shrunk`, `rewritten_row`, `broken_chain` or `ledger_altered` on, until explained.
+A family's count of trials (the N of the deflated Sharpe ratio) is not to be trusted after a
+`ledger_shrunk`, `rewritten_row`, `broken_chain` or `ledger_altered` until it is explained. The row named
+is where the disagreement shows; the change can be in any row before it.
+**Not seen at all**: a trial's stored returns deleted from the ledger, a family renamed or reopened by
+an edit (ADR-023, "What it does not cover").
 
 **Changer une configuration** (`prometheus/`, `loki/`, `tempo/`, `otel/`, `grafana/`,
 `alerts/`, `akhq/`) : `deploy.sh` hache ces fichiers et recrée

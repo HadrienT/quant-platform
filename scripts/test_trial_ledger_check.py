@@ -562,6 +562,22 @@ def test_a_head_that_waited_in_the_spool_is_no_shrunk_ledger(trail, ledger):
     assert trail.problems() == []
 
 
+def test_the_clock_and_kafkas_order_must_agree_on_the_same_row(trail, ledger):
+    # Row 2 was sent before the head, by a clock ahead of time. Row 3 is dated before the head
+    # and was sent after it. The other ledger's rows are before it by both. None is a cut.
+    for _ in range(3):
+        ledger.append()
+    at = NOW - 2 * HOUR
+    other = Ledger()
+    for _ in range(3):
+        trail.state(other.append(OTHER_FAMILY, at=at - HOUR), service="another-service")
+    trail.state(ledger.row(1), at=at - HOUR)
+    trail.state(ledger.row(2), at=at + HOUR)
+    trail.state(ledger.row(1), "head", at, first_broken_id=None)
+    trail.state(ledger.row(3), at=at - HOUR)
+    assert trail.problems() == []
+
+
 def test_an_event_dated_a_year_ahead_does_not_hide_a_silent_ledger(trail, ledger):
     trail.state(ledger.append(at=NOW - 60 * HOUR))
     trail.state(ledger.row(1), at=NOW + 365 * 24 * HOUR)
