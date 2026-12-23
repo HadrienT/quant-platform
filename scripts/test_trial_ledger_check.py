@@ -10,6 +10,7 @@ Needs a throwaway Postgres 17 whose superuser it may use; skipped without it. Th
     docker run -d --rm --name qp-test-pg --memory 512m -p 127.0.0.1:55432:5432 \\
         -e POSTGRES_PASSWORD=throwaway postgres:17.6
     QP_TEST_PG_DSN=postgresql://postgres:throwaway@127.0.0.1:55432/postgres pytest scripts
+    docker rm -f -v qp-test-pg        # -v: its anonymous volume with it
 
 It works in a database of its own, created and dropped here. The audit database cannot be
 used by mistake: its superuser is refused over TCP, and no other role there may create one.
@@ -126,6 +127,8 @@ class Trail:
             for k in ("trial_id", "family_id", "status", "previous_hash", "row_hash")
         }
         payload["reason"] = reason
+        if row["status"] == "failed":
+            payload["family_id"] = None  # ADR-023 §3
         if reason == "head":
             payload["first_broken_id"] = None
         payload.update(extra)
@@ -150,9 +153,16 @@ class Trail:
             "SELECT problem, trial_id FROM audit.v_trial_ledger_problems ORDER BY 1, 2"
         )
 
+    def evidence(self) -> list[tuple]:
+        return self.read(
+            "SELECT problem, evidence_at FROM audit.v_trial_ledger_problems ORDER BY 1"
+        )
+
     def alert(self) -> dict[str, int]:
         """What the provisioned alert rule would see: {problem: findings}."""
-        return dict(self.read(alert_rule()["data"][0]["model"]["rawSql"]))
+        rows = self.read(alert_rule()["data"][0]["model"]["rawSql"])
+        assert {service for service, _, _ in rows} <= {SERVICE}
+        return {problem: findings for _, problem, findings in rows}
 
 
 def alert_rule() -> dict:
@@ -233,7 +243,7 @@ def test_silent_until_the_producer_states_its_first_row(trail):
     trail.run([], chosen_trial_id=2, ledger_up_to=4)
     assert trail.problems() == []
     assert trail.alert() == {}
-    assert trail.read(dashboard_queries()["Findings, last 7 days"]) == [(0,)]
+    assert trail.read(dashboard_queries()["Findings the alert counts"]) == [(0,)]
 
 
 def test_silent_on_an_intact_ledger(trail, ledger):
@@ -301,11 +311,25 @@ def test_old_partitions_may_go(trail, ledger):
 
 
 def test_two_services_have_two_ledgers(trail, ledger):
+    # The other ledger is longer, and its rows are stated between this one's.
     other = Ledger()
-    stated(trail, ledger, 3)
-    trail.state(other.append(content="elsewhere"), service="another-service")
+    for i in range(1, 9):
+        row = other.append(OTHER_FAMILY, content=f"elsewhere {i}")
+        trail.state(row, service="another-service")
+        if i <= 3:
+            trail.state(ledger.append())
+    trail.run([2])
     trail.head(ledger)
     assert trail.problems() == []
+
+
+def test_a_failed_trial_may_state_its_family_or_not(trail, ledger):
+    # Not stating it is the contract; stating it is the alternative left to the maintainer.
+    trail.state(ledger.append())
+    trail.state(ledger.append(status="failed"))
+    trail.state(ledger.append(status="failed"), family_id=FAMILY)
+    trail.state({**ledger.append(), "family_id": None})  # a completed one must
+    assert trail.problems() == [("malformed_event", 4)]
 
 
 # ── Each failure is found ────────────────────────────────────────────────────
@@ -372,8 +396,26 @@ def test_missing_rows_whose_ids_are_used_again(trail, ledger):
     stated(trail, ledger, 5)
     ledger.truncate(3)
     ledger.next_id = 4  # the file was rebuilt, the sequence with it
-    trail.state(ledger.append(content="instead", at=NOW))
-    assert trail.problems() == [("rewritten_row", 4)]
+    for i in range(3):
+        at = NOW + timedelta(minutes=i)
+        trail.state(ledger.append(content=f"instead {i}", at=at))
+    # Row 6 follows the second row 5: that one is reported, row 6 is not.
+    assert trail.problems() == [("rewritten_row", 4), ("rewritten_row", 5)]
+
+
+def test_a_ledger_emptied_and_started_again(trail, ledger):
+    # Its rows 1 to 56 are older than the change; runs cited them before it.
+    for i in (3, 20, 55):
+        trail.run([i], at=NOW - 20 * HOUR)
+    ledger.next_id = 57
+    first = ledger.append()
+    trail.state(first, "head", first_broken_id=None)
+    new = Ledger()
+    trail.state(new.append(content="a clean slate", at=NOW - HOUR))
+    trail.run([1])
+    trail.head(new)
+    # And not one finding per older run.
+    assert trail.problems() == [("ledger_shrunk", 2), ("missing_event", 2)]
 
 
 def test_wrong_family(trail, ledger):
@@ -386,6 +428,20 @@ def test_wrong_family(trail, ledger):
 def test_wrong_family_of_a_report_on_a_row_already_held(trail, ledger):
     stated(trail, ledger, 3)
     trail.run([], OTHER_FAMILY, chosen_trial_id=1)
+    assert trail.problems() == [("wrong_family", 1)]
+
+
+def test_one_rewrite_is_not_also_a_wrong_family(trail, ledger):
+    # The run agrees with one of the two contents: the rewrite is the finding.
+    stated(trail, ledger, 2)
+    trail.state({**ledger.row(2), "family_id": OTHER_FAMILY}, "resent", NOW)
+    trail.run([2], OTHER_FAMILY)
+    assert trail.problems() == [("rewritten_row", 2)]
+
+
+def test_a_run_that_completed_cannot_cite_a_failed_row(trail, ledger):
+    trail.state(ledger.append(status="failed"))
+    trail.run([1])
     assert trail.problems() == [("wrong_family", 1)]
 
 
@@ -404,6 +460,12 @@ def test_broken_chain_at_the_first_row(trail, ledger):
 def test_wrong_hash_of_a_row_stated_twice(trail, ledger):
     stated(trail, ledger, 3)
     trail.state({**ledger.row(3), "row_hash": "e" * 64}, "resent", NOW)
+    assert trail.problems() == [("rewritten_row", 3)]
+
+
+def test_wrong_previous_hash_of_a_row_stated_twice(trail, ledger):
+    stated(trail, ledger, 3)
+    trail.state({**ledger.row(3), "previous_hash": "e" * 64}, "resent", NOW)
     assert trail.problems() == [("rewritten_row", 3)]
 
 
@@ -433,11 +495,77 @@ def test_a_ledger_that_does_not_verify_itself(trail, ledger, broken_at):
     assert trail.problems() == [("ledger_altered", broken_at)]
 
 
-@pytest.mark.parametrize("hours, found", [(47, {}), (49, {"ledger_silent": 1})])
-def test_a_ledger_that_stops_stating_itself(trail, ledger, hours, found):
-    # Two daily heads missed. Without it, going quiet would end every other finding.
-    trail.state(ledger.append(at=NOW - hours * HOUR))
+def test_any_statement_may_say_that_the_ledger_is_broken(trail, ledger):
+    stated(trail, ledger, 2)
+    trail.state(ledger.append(), first_broken_id=1)
+    assert trail.problems() == [("ledger_altered", 1)]
+
+
+@pytest.mark.parametrize(
+    "hours, run_after, found",
+    [
+        (47, None, {}),
+        (49, None, {"ledger_silent": 1}),
+        (29 * 24, None, {"ledger_silent": 1}),
+        # A service name used once, or retired: it does not count for ever.
+        (31 * 24, None, {}),
+        (31 * 24, 1, {}),  # the run of the last row, just after it
+        # The service went on running backtests: its ledger is still owed.
+        (31 * 24, 49, {"ledger_silent": 1}),
+    ],
+)
+def test_a_ledger_that_stops_stating_itself(trail, ledger, hours, run_after, found):
+    # Going quiet stops every new finding, so it is one.
+    at = NOW - hours * HOUR
+    trail.state(ledger.append(at=at))
+    if run_after:
+        trail.run(None, None, at + run_after * HOUR)
+        trail.write("backtest.run", {"kind": "strategy"}, NOW, "another-service")
     assert trail.alert() == found
+
+
+def test_the_evidence_is_dated_by_the_later_of_the_two_rows(trail, ledger):
+    stated(trail, ledger, 5, skip=(2, 3))
+    assert trail.evidence() == [("missing_event", ledger.row(4)["at"])]
+    trail.state(ledger.row(2), "resent", NOW)  # now the gap is after row 2, seen today
+    assert trail.evidence() == [("missing_event", NOW)]
+    ledger.rewrite(3, content="changed")
+    trail.state(ledger.row(3), "resent", NOW + HOUR)
+    assert trail.evidence() == [("broken_chain", NOW + HOUR)]
+
+
+def test_the_evidence_of_a_broken_chain_is_the_row_that_shows_it(trail, ledger):
+    stated(trail, ledger, 2)
+    row = ledger.append()
+    trail.state({**row, "previous_hash": "f" * 64})
+    assert trail.evidence() == [("broken_chain", row["at"])]
+
+
+# ── Wrong clocks ─────────────────────────────────────────────────────────────
+
+
+def test_a_head_dated_an_hour_ahead_is_no_shrunk_ledger(trail, ledger):
+    # Kafka's order says the later rows came after it.
+    stated(trail, ledger, 3)
+    trail.head(ledger, ledger.row(3)["at"] + HOUR)
+    stated(trail, ledger, 3)
+    assert trail.problems() == []
+
+
+def test_a_head_that_waited_in_the_spool_is_no_shrunk_ledger(trail, ledger):
+    # The clock says the later rows came after it.
+    stated(trail, ledger, 3)
+    waited = dict(ledger.row(3))
+    stated(trail, ledger, 3)
+    at = waited["at"] + timedelta(minutes=1)
+    trail.state(waited, "head", at, first_broken_id=None)
+    assert trail.problems() == []
+
+
+def test_an_event_dated_a_year_ahead_does_not_hide_a_silent_ledger(trail, ledger):
+    trail.state(ledger.append(at=NOW - 60 * HOUR))
+    trail.state(ledger.row(1), at=NOW + 365 * 24 * HOUR)
+    assert trail.problems() == [("ledger_silent", 1)]
 
 
 # ── Garbage is a finding, not an SQL error that would blind the others ───────
@@ -464,6 +592,10 @@ def test_malformed_statement(trail, ledger, field, value):
     trail.state(ledger.append())
     trail.state(ledger.append(), **{field: value})
     assert [p for p, _ in trail.problems()] == ["malformed_event"]
+    # It counts for nothing else: the same row, well stated, contradicts nothing.
+    trail.state(ledger.row(2), "resent", NOW)
+    trail.state(ledger.append())
+    assert [p for p, _ in trail.problems()] == ["malformed_event"]
 
 
 def test_a_head_must_say_whether_the_ledger_verified(trail, ledger):
@@ -484,26 +616,41 @@ def test_garbage_in_a_run_does_not_stop_the_check(trail, ledger):
 # ── What Grafana loads ───────────────────────────────────────────────────────
 
 
-def test_the_alert_ends_a_week_after_the_last_evidence(trail, ledger):
-    ledger.append(at=NOW - 200 * HOUR)
-    ledger.append(at=NOW - 199 * HOUR)
-    ledger.append(at=NOW - 198 * HOUR)
-    trail.state(ledger.row(1))
-    trail.state(ledger.row(3))
-    trail.head(ledger)
-    # An incident of more than 7 days ago: off the phone, still on the dashboard.
-    assert trail.problems() == [("missing_event", 2)]
-    assert trail.alert() == {}
-
-
 def test_the_alert_holds_while_the_ledger_is_still_wrong(trail, ledger):
+    # Row 1 is rewritten and the chain recomputed, 20 days ago. Then one new run, and a head
+    # every day: the ledger agrees with itself again, no event brings new evidence, and it is
+    # as wrong as before.
+    day = 24 * HOUR
     for i in range(3):
-        trail.state(ledger.append(at=NOW - (200 - i) * HOUR))
+        trail.state(ledger.append(at=NOW - 21 * day + i * HOUR))
     ledger.rewrite(1, content="another")
-    trail.head(ledger, NOW - 190 * HOUR)
-    assert "rewritten_row" not in trail.alert()  # found 190 hours ago
-    trail.head(ledger)  # today's head says the same: the evidence is fresh
+    trail.head(ledger, NOW - 20 * day)
+    trail.state(ledger.append(at=NOW - 20 * day + HOUR))
+    for days in range(19, -1, -1):
+        trail.head(ledger, NOW - days * day)
+    assert trail.problems() == [("rewritten_row", 3)]
     assert trail.alert() == {"rewritten_row": 1}
+
+
+def test_the_alert_holds_after_a_cut_followed_by_a_run(trail, ledger):
+    day = 24 * HOUR
+    for i in range(5):
+        trail.state(ledger.append(at=NOW - 21 * day + i * HOUR))
+    ledger.truncate(3)
+    trail.state(ledger.append(at=NOW - 20 * day))
+    for days in range(19, -1, -1):
+        trail.head(ledger, NOW - days * day)
+    assert trail.alert() == {"broken_chain": 1}
+
+
+def test_a_malformed_event_stops_alerting_after_a_week(trail, ledger):
+    # No later event can close it, and it is a bug, not a sign of tampering.
+    trail.state(ledger.append(), status="abandoned", at=NOW - 8 * 24 * HOUR)
+    trail.head(ledger)
+    assert trail.problems() == [("malformed_event", 1)]
+    assert trail.alert() == {}
+    trail.state(ledger.append(), status="abandoned", at=NOW - 6 * 24 * HOUR)
+    assert trail.alert() == {"malformed_event": 1}
 
 
 def test_every_dashboard_query_runs_as_the_reader(trail, ledger):
@@ -517,9 +664,12 @@ def test_every_dashboard_query_runs_as_the_reader(trail, ledger):
     panels = {title: trail.read(q) for title, q in dashboard_queries().items()}
     assert panels["Rows stated"] == [(3,)]
     assert panels["Failed trials among them"] == [(1,)]
-    assert panels["Findings, all time"] == [(0,)]
-    ((family, trials, failed, first, last, _),) = panels["Research families"]
-    assert (family, trials, failed, first, last) == (FAMILY, 3, 1, 1, 3)
+    assert panels["With evidence in the last 7 days"] == [(0,)]
+    families = {row[0]: row[1:5] for row in panels["Research families"]}
+    assert families == {
+        FAMILY: (2, 0, 1, 3),
+        "(failed trials, family not stated)": (1, 1, 2, 2),
+    }
     # Row 3 completed and no run cites it: shown, and not a finding.
     ((_, trial_id, _),) = panels["Completed rows without a backtest.run event"]
     assert trial_id == 3
@@ -547,9 +697,10 @@ def test_the_alert_rule_is_quiet_by_construction():
     # Read at the next look, wakes nobody (ADR-021's routing).
     assert rule["labels"]["page"] == "no"
     assert rule["data"][0]["datasourceUid"] == "qm-audit"
-    # One instance per kind of problem. Never per row, family or user (principle 8).
+    # One instance per ledger and kind of problem. Never per row, family or user (principle 8).
     query = rule["data"][0]["model"]["rawSql"]
-    assert re.match(r"SELECT problem, count\(\*\) AS value FROM ", query)
+    assert re.match(r"SELECT service, problem, count\(\*\) AS value FROM ", query)
+    assert query.endswith(" GROUP BY service, problem")
 
 
 def test_the_topic_is_one_ordered_partition():

@@ -466,11 +466,13 @@ groups:
       #   ledger's rows, stated one by one, link to each other and to the backtest.run events; it is empty too as long as
       #   the producer states nothing, so the rule is silent before quant-modeling emits backtest.trial. `for: 15m`
       #   covers a row whose event waits in the producer's spool while the next one went through (it is republished
-      #   within about a minute once the broker answers) and a sink that catches up one topic before the other. The 7
-      #   days run from the latest evidence, not from the first: a ledger that is still wrong says so again with its
-      #   daily head and keeps the alert up, a past incident ends a week later and stays on the dashboard. One alert
-      #   instance per kind of problem (a closed set of nine), never per row or family.
-      # page=no: a research ledger wakes nobody. No data is OK: no row at all is the normal result of the query.
+      #   within about a minute once the broker answers) and a sink that catches up one topic before the other.
+      # It does not end with time. Once a rewritten ledger has taken one more row, its daily head agrees with itself again
+      #   and brings no new evidence, although the ledger is as wrong as before. So a finding holds until an event closes
+      #   it or a person mutes it (docs/RUNBOOK.md, "Trial ledger"). Two exceptions: malformed_event, a producer's bug
+      #   that no event can close, ends after 7 days; ledger_silent carries its own end in the view.
+      # One alert instance per ledger (producer.service) and kind of problem, a closed set of nine; never per row or
+      #   family. page=no: a research ledger wakes nobody. No data is OK: no row is the normal result of the query.
       - uid: qp-trial-ledger
         title: 'Trial ledger and audit trail disagree'
         condition: C
@@ -484,7 +486,7 @@ groups:
               format: table
               rawQuery: true
               editorMode: code
-              rawSql: 'SELECT problem, count(*) AS value FROM audit.v_trial_ledger_problems WHERE evidence_at > now() - interval ''7 days'' GROUP BY problem'
+              rawSql: 'SELECT service, problem, count(*) AS value FROM audit.v_trial_ledger_problems WHERE problem <> ''malformed_event'' OR evidence_at > now() - interval ''7 days'' GROUP BY service, problem'
           - refId: B
             datasourceUid: __expr__
             model:
@@ -506,8 +508,8 @@ groups:
         execErrState: Error
         for: 15m
         annotations:
-          summary: 'Trial ledger: {{ $labels.problem }}'
-          description: '{{ $values.B }} finding(s) with evidence in the last 7 days: a backtest trial was lost, removed or rewritten. See the Trial ledger dashboard, then docs/RUNBOOK.md, "Trial ledger".'
+          summary: 'Trial ledger of {{ $labels.service }}: {{ $labels.problem }}'
+          description: '{{ $values.B }} finding(s). Which rows: the Trial ledger dashboard. What it means and what to do for this kind: docs/RUNBOOK.md, "Trial ledger".'
         labels:
           severity: warning
           page: 'no'

@@ -36,8 +36,8 @@
     },
     {
       "type": "stat",
-      "title": "Findings, last 7 days",
-      "description": "What the alert qp-trial-ledger counts: findings whose latest evidence is less than 7 days old. 0 also before quant-modeling states its first row.",
+      "title": "Findings the alert counts",
+      "description": "Same condition as the alert qp-trial-ledger. 0 also before quant-modeling states its first row. A muted alert does not change this number.",
       "datasource": {
         "type": "grafana-postgresql-datasource",
         "uid": "qm-audit"
@@ -51,7 +51,7 @@
           "format": "table",
           "rawQuery": true,
           "editorMode": "code",
-          "rawSql": "SELECT count(*) AS findings FROM audit.v_trial_ledger_problems WHERE evidence_at > now() - interval '7 days'",
+          "rawSql": "SELECT count(*) AS findings FROM audit.v_trial_ledger_problems WHERE problem <> 'malformed_event' OR evidence_at > now() - interval '7 days'",
           "refId": "A"
         }
       ],
@@ -92,8 +92,8 @@
     },
     {
       "type": "stat",
-      "title": "Findings, all time",
-      "description": "Every finding still supported by an event of the audit trail (12 months). A past incident stays here after its alert has ended.",
+      "title": "With evidence in the last 7 days",
+      "description": "Findings shown by an event of the last 7 days. Look here while a kind is muted: a silence hides new findings of that kind too.",
       "datasource": {
         "type": "grafana-postgresql-datasource",
         "uid": "qm-audit"
@@ -107,7 +107,7 @@
           "format": "table",
           "rawQuery": true,
           "editorMode": "code",
-          "rawSql": "SELECT count(*) AS findings FROM audit.v_trial_ledger_problems",
+          "rawSql": "SELECT count(*) AS findings FROM audit.v_trial_ledger_problems WHERE evidence_at > now() - interval '7 days'",
           "refId": "A"
         }
       ],
@@ -326,7 +326,7 @@
     {
       "type": "table",
       "title": "Findings (whole history)",
-      "description": "One line per disagreement. What each problem means and what to do: docs/RUNBOOK.md, Trial ledger.",
+      "description": "One line per disagreement, as long as its events are in the audit trail. What each problem means and what to do: docs/RUNBOOK.md, Trial ledger.",
       "datasource": {
         "type": "grafana-postgresql-datasource",
         "uid": "qm-audit"
@@ -375,7 +375,7 @@
     {
       "type": "table",
       "title": "Research families",
-      "description": "Rows stated per family. The family is quant-modeling's random id; its name and its owner stay in the ledger.",
+      "description": "Rows stated per family. The family is quant-modeling's random id; its name and its owner stay in the ledger. Failed trials do not state their family (ADR-023 \u00a73): they share one line.",
       "datasource": {
         "type": "grafana-postgresql-datasource",
         "uid": "qm-audit"
@@ -389,7 +389,7 @@
           "format": "table",
           "rawQuery": true,
           "editorMode": "code",
-          "rawSql": "SELECT family_id, count(*) AS trials, count(*) FILTER (WHERE status = 'failed') AS failed, min(trial_id) AS first_row, max(trial_id) AS last_row, max(stated_at) AS last_stated FROM audit.v_trial_ledger_rows GROUP BY service, family_id ORDER BY last_stated DESC LIMIT 200",
+          "rawSql": "SELECT coalesce(family_id, '(failed trials, family not stated)') AS family, count(*) AS trials, count(*) FILTER (WHERE status = 'failed') AS failed, min(trial_id) AS first_row, max(trial_id) AS last_row, max(stated_at) AS last_stated FROM audit.v_trial_ledger_rows GROUP BY service, family_id ORDER BY last_stated DESC LIMIT 200",
           "refId": "A"
         }
       ],

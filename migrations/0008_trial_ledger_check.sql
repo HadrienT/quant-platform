@@ -20,6 +20,7 @@ CREATE VIEW audit.v_trial_ledger_events AS
 WITH typed AS (
     SELECT event_id,
            occurred_at,
+           src_offset,
            -- One ledger per producing service: a second ledger under the same name is a
            -- finding (its rows contradict the first one's), not a new series.
            coalesce(producer ->> 'service', '')  AS service,
@@ -40,13 +41,14 @@ WITH typed AS (
     FROM audit.events
     WHERE type = 'backtest.trial'
 )
-SELECT event_id, occurred_at, service, reason, trial_id, family_id, status,
+SELECT event_id, occurred_at, src_offset, service, reason, trial_id, family_id, status,
        previous_hash, row_hash, first_broken_id,
        coalesce(
            reason IN ('recorded', 'head', 'resent')
            AND trial_id IS NOT NULL
-           AND family_id <> ''
            AND status IN ('completed', 'failed')
+           -- A failed trial need not name its family: ADR-023 §3 says why.
+           AND (family_id <> '' OR (status = 'failed' AND family_id IS NULL))
            AND previous_hash IS NOT NULL
            AND row_hash IS NOT NULL
            AND (raw_broken IS NULL OR first_broken_id IS NOT NULL)
@@ -112,8 +114,9 @@ COMMENT ON VIEW audit.v_trial_ledger_rows IS
     'One row per trial ledger row stated to the audit trail, as first stated, with the backtest.run that added it (ADR-023).';
 
 -- One row per finding. `problem` is a closed set (it becomes an alert label); evidence_at is
--- the time of the latest event that shows the problem, so that an alert can end a while after
--- the last evidence while the finding itself stays here as long as the events do.
+-- the time of the latest event that shows the problem. A finding ends when a new event closes
+-- it (a lost row sent again) or when its events leave the audit trail, never with time alone,
+-- except `ledger_silent` (see there).
 CREATE VIEW audit.v_trial_ledger_problems AS
 WITH stated AS (
     SELECT * FROM audit.v_trial_ledger_events WHERE well_formed
@@ -126,9 +129,10 @@ WITH stated AS (
     FROM stated
     GROUP BY service, trial_id, family_id, status, previous_hash, row_hash
 ), base AS (
-    -- The first row the producer is accountable for. A row sent again on purpose does not
-    -- move it back: neither a partial resend nor the retention of old months makes a gap.
-    SELECT service, min(trial_id) AS trial_id
+    -- The first row the producer is accountable for, and since when. A row sent again on
+    -- purpose does not count: a late resend that outlives the months around it makes no gap.
+    -- Both are minima, so that no event, whatever its id or its date, can narrow the check.
+    SELECT service, min(trial_id) AS trial_id, min(occurred_at) AS since
     FROM stated
     WHERE reason <> 'resent'
     GROUP BY service
@@ -150,18 +154,36 @@ WITH stated AS (
            previous_hash = ANY (lag(row_hashes) OVER w) AS links
     FROM known
     WINDOW w AS (PARTITION BY service ORDER BY trial_id)
-), head AS (
+), before AS (
     -- Each event with the highest row stated more than 5 minutes before it. The margin is for
     -- a head read just before a concurrent run was recorded and sent just after it.
-    SELECT service, reason, trial_id, occurred_at, first_broken_id,
+    SELECT service, reason, trial_id, occurred_at, src_offset,
            max(trial_id) OVER (
                PARTITION BY service ORDER BY occurred_at
-               RANGE BETWEEN UNBOUNDED PRECEDING AND interval '5 minutes' PRECEDING) AS known_before
+               RANGE BETWEEN UNBOUNDED PRECEDING AND interval '5 minutes' PRECEDING) AS highest
     FROM stated
+), shrunk AS (
+    -- A head below a row stated before it, by the clock AND by Kafka's order (one partition).
+    -- One alone lies: the clock when it is wrong for an hour, the offset when a head waited in
+    -- the spool while later rows went through. `highest` only spares the join when all is well.
+    SELECT h.service, h.trial_id, h.occurred_at, max(s.trial_id) AS highest
+    FROM before h
+    JOIN stated s ON s.service = h.service AND s.trial_id > h.trial_id
+                 AND s.occurred_at < h.occurred_at - interval '5 minutes'
+                 AND s.src_offset < h.src_offset
+    WHERE h.reason = 'head' AND h.highest > h.trial_id
+    GROUP BY h.service, h.trial_id, h.occurred_at, h.src_offset
+), last_statement AS (
+    -- An event dated in the future (a wrong clock) must not make a silent ledger look alive.
+    SELECT service, max(occurred_at) AS at, max(trial_id) AS trial_id
+    FROM stated
+    WHERE occurred_at < now() + interval '1 hour'
+    GROUP BY service
 ), cited AS (
     SELECT c.*
     FROM audit.v_trial_ledger_citations c
-    JOIN base b ON b.service = c.service AND c.trial_id >= b.trial_id
+    -- `since`: a ledger started again at row 1 must not make every older run a finding.
+    JOIN base b ON b.service = c.service AND c.trial_id >= b.trial_id AND c.occurred_at >= b.since
 )
 SELECT service, 'malformed_event' AS problem, trial_id, family_id, occurred_at AS evidence_at,
        'event ' || event_id || ' misses a field of contract §7, or holds an invalid one' AS detail
@@ -196,16 +218,15 @@ WHERE n > 1
 
 UNION ALL
 SELECT service, 'ledger_shrunk', trial_id + 1, NULL, max(occurred_at),
-       'the ledger says its last row is ' || trial_id || ', but row ' || max(known_before)
+       'the ledger says its last row is ' || trial_id || ', but row ' || max(highest)
        || ' had been stated before'
-FROM head
-WHERE reason = 'head' AND known_before > trial_id
+FROM shrunk
 GROUP BY service, trial_id
 
 UNION ALL
 SELECT service, 'ledger_altered', first_broken_id, NULL, max(occurred_at),
        'the ledger does not verify any more: its own check stops at row ' || first_broken_id
-FROM head
+FROM stated
 WHERE first_broken_id IS NOT NULL
 GROUP BY service, first_broken_id
 
@@ -218,19 +239,23 @@ WHERE k.trial_id IS NULL
 
 UNION ALL
 SELECT c.service, 'wrong_family', c.trial_id, c.family_id, c.occurred_at,
-       'backtest.run ' || c.event_id || ' puts the row in another family than the ledger does'
+       'backtest.run ' || c.event_id || ' names a family that no event states for this row'
 FROM cited c
 JOIN known k ON k.service = c.service AND k.trial_id = c.trial_id
 WHERE (c.family_id = ANY (k.families)) IS NOT TRUE
 
 UNION ALL
--- Two missed daily heads. Without this, a producer that stops stating its ledger would
--- also stop every finding above.
-SELECT service, 'ledger_silent', max(trial_id), NULL, now(),
-       'last stated at ' || to_char(max(occurred_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') || ' UTC, more than 48 hours ago'
-FROM stated
-GROUP BY service
-HAVING max(occurred_at) < now() - interval '48 hours';
+-- Two missed daily heads: from then on nothing new can be found. It ends 30 days after the last
+-- statement, so that a service name used once does not count for ever; but it holds as long as
+-- the service went on running backtests after it had stopped stating its ledger.
+SELECT l.service, 'ledger_silent', l.trial_id, NULL, now(),
+       'last stated at ' || to_char(l.at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') || ' UTC, more than 48 hours ago'
+FROM last_statement l
+WHERE l.at < now() - interval '48 hours'
+  AND (l.at > now() - interval '30 days'
+       OR EXISTS (SELECT 1 FROM audit.events r
+                  WHERE r.type = 'backtest.run' AND coalesce(r.producer ->> 'service', '') = l.service
+                    AND r.occurred_at BETWEEN l.at + interval '48 hours' AND now()));
 
 COMMENT ON VIEW audit.v_trial_ledger_problems IS
-    'Trial ledger check (ADR-023): one row per disagreement between backtest.trial events, and with backtest.run events. Empty = no evidence of a lost, removed or rewritten row.';
+    'Trial ledger check (ADR-023): one row per disagreement between backtest.trial events, and with backtest.run events. Empty = the statements agree.';
