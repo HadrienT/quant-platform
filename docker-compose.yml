@@ -495,7 +495,8 @@ services:
   # quant-trading's service metrics (issue #17, ADR-021). `qt metrics` writes
   # quant_trading.prom every minute into node_exporter's textfile directory on the
   # host; this exporter reads ONLY that directory (every default collector off: the
-  # host's own metrics are not this platform's business). Read-only mount. If the
+  # host's own metrics are not this platform's business), plus run/textfile, where this
+# platform's own timers record their last success (#33). Read-only mounts. If the
   # directory does not exist, Docker creates it owned by root: quant-trading's
   # install gives it to its `qt` user (docs/RUNBOOK.md §11).
   node-exporter:
@@ -512,8 +513,10 @@ services:
       - --collector.disable-defaults
       - --collector.textfile
       - --collector.textfile.directory=/textfile
+      - --collector.textfile.directory=/textfile-platform
     volumes:
       - ${QT_TEXTFILE_DIR:-/var/lib/node_exporter/textfile_collector}:/textfile:ro
+      - ./run/textfile:/textfile-platform:ro
     networks:
       - default
     healthcheck:

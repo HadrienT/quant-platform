@@ -18,7 +18,8 @@ ADMIN_PW="admin-pw"
 WORK=""
 
 cleanup() {
-  docker rm -f "$DB" >/dev/null 2>&1 || true
+  # -v: the postgres image declares a volume for its data; without it each run leaves one behind (#28).
+  docker rm -f -v "$DB" >/dev/null 2>&1 || true
   docker network rm "$NET" >/dev/null 2>&1 || true
   [[ -z "$WORK" ]] || rm -rf "$WORK"
 }

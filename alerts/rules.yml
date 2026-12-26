@@ -455,6 +455,100 @@ groups:
           severity: warning
           page: 'no'
 
+  # The platform's own systemd timers (issue #33: neither was installed, and nothing said so). Each unit
+  # records its success (scripts/record_task.sh); what alerts is the ABSENCE of a recent one, so a timer
+  # that is missing, disabled or failing all look the same here, which is the point.
+  - orgId: 1
+    name: scheduled-tasks
+    folder: Quant platform
+    interval: 1m
+    rules:
+
+      # Why this threshold: 26 hours (93600 s). The timer runs once a day with up to 5 minutes of random delay, and
+      #   the day the clocks go back lasts 25 hours: a healthy timer never reaches 26. No data means no success was
+      #   ever recorded (timer not installed) or node-exporter is down: alerting. `for: 15m` lets a deploy restart
+      #   Prometheus without a push. Not a page: the live database is intact, a day is enough to react.
+      - uid: qp-backup-late
+        title: 'Audit backup late or not installed'
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 300, to: 0}
+            datasourceUid: prometheus
+            model:
+              refId: A
+              expr: 'time() - max(qp_task_last_success_timestamp_seconds{task="audit-backup"})'
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+              datasource: {type: __expr__, uid: __expr__}
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions: [{evaluator: {type: gt, params: [93600]}}]
+              datasource: {type: __expr__, uid: __expr__}
+        noDataState: Alerting
+        execErrState: Error
+        for: 15m
+        annotations:
+          summary: 'No audit database backup for over 26 hours'
+          description: 'quant-platform-backup has not succeeded for 26 hours, or never did. On the server: systemctl list-timers "quant-platform-*"; journalctl -u quant-platform-backup. Installation: docs/RUNBOOK.md, section 5.'
+        labels:
+          severity: warning
+          page: 'no'
+
+      # Why this threshold: the same daily timer, the same 26 hours. Without it, months past their retention are
+      #   never dropped, and the privacy page of the site promises that they are. Three months of partitions are
+      #   created ahead, so nothing breaks within a day: not a page.
+      - uid: qp-maintenance-late
+        title: 'Audit maintenance late or not installed'
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 300, to: 0}
+            datasourceUid: prometheus
+            model:
+              refId: A
+              expr: 'time() - max(qp_task_last_success_timestamp_seconds{task="audit-maintenance"})'
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+              datasource: {type: __expr__, uid: __expr__}
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions: [{evaluator: {type: gt, params: [93600]}}]
+              datasource: {type: __expr__, uid: __expr__}
+        noDataState: Alerting
+        execErrState: Error
+        for: 15m
+        annotations:
+          summary: 'No audit partition maintenance for over 26 hours'
+          description: 'quant-platform-maintenance has not succeeded for 26 hours, or never did: expired months are not dropped. On the server: systemctl list-timers "quant-platform-*"; journalctl -u quant-platform-maintenance. Installation: docs/RUNBOOK.md, section 5.'
+        labels:
+          severity: warning
+          page: 'no'
+
   # quant-modeling's trial ledger (ADR-023, issue #24). A group of its own for its interval: the
   # evidence is permanent, so nothing is lost by looking every 5 minutes instead of 30 s.
   - orgId: 1
@@ -891,7 +985,8 @@ groups:
 
       # Why this threshold: quant_trading.prom not rewritten for 5 minutes (the timer writes it every minute), or unreadable
       #   (node_textfile_scrape_error, counted as a huge age). Then qt-orders-unknown and qt-outbox-backlog read old
-      #   values: they are blind. Critical for that reason. No series at all (quant-trading not installed, or the file
+      #   values: they are blind. That error is one value for every directory node-exporter reads, so an unreadable
+      #   file in run/textfile (this platform's own, scripts/record_task.sh) shows here too. Critical for that reason. No series at all (quant-trading not installed, or the file
       #   never written) is OK, not alerting: the platform runs before the service exists.
       - uid: qt-metrics-stale
         title: 'quant-trading metrics are stale'
