@@ -82,3 +82,15 @@ def test_prometheus_keeps_the_metric_and_the_exporter_reads_the_directory():
     mount = next(v for v in exporter["volumes"] if v.startswith("./run/textfile:"))
     target = mount.split(":")[1]
     assert f"--collector.textfile.directory={target}" in exporter["command"]
+
+
+def test_no_runbook_command_swallows_the_ones_pasted_after_it():
+    """`docker compose run` reads the terminal, even with -T: pasted with the lines that follow, it
+    ate the installation of the timers."""
+    blocks = re.findall(
+        r"```bash\n(.*?)```", (ROOT / "docs/RUNBOOK.md").read_text(), re.S
+    )
+    lines = [line for block in blocks for line in block.splitlines()]
+    runs = [line for line in lines if "docker compose run" in line]
+    assert runs
+    assert [line for line in runs if "</dev/null" not in line] == []

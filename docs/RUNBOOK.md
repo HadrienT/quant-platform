@@ -97,18 +97,29 @@ machine** (NAS, disque USB, cible rclone) : une sauvegarde sur le même disque n
 protège pas d'une perte de disque.
 
 **Installing both timers** (once, needs root; issue #33). Deploy first, so that the alerts
-and the directory they read exist:
+and the directory they read exist, then read what retention would drop:
 
 ```bash
-cd ~/quant-platform-prod && ./scripts/deploy.sh
-AUDIT_DRY_RUN=1 docker compose run --rm audit-migrate maintain   # what retention would drop: read it first
-sudo cp deploy/quant-platform-{backup,maintenance}.{service,timer} /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now quant-platform-backup.timer quant-platform-maintenance.timer
-sudo systemctl start quant-platform-maintenance.service quant-platform-backup.service   # first run now
-systemctl list-timers 'quant-platform-*'                         # two lines, with their next run
-ls -lh ~/backups/quant-platform                                  # one audit-*.dump, one registry-*.zip
+cd ~/quant-platform-prod && ./scripts/deploy.sh &&
+  AUDIT_DRY_RUN=1 docker compose run --rm -T audit-migrate maintain </dev/null
 ```
+
+If the last line, `partitions dropped (dry_run=true):`, names nothing you want to keep, install.
+Each step runs only if the one before succeeded, and the backup is made before anything is dropped:
+
+```bash
+cd ~/quant-platform-prod &&
+  sudo cp deploy/quant-platform-{backup,maintenance}.{service,timer} /etc/systemd/system/ &&
+  sudo systemctl daemon-reload &&
+  sudo systemctl enable --now quant-platform-backup.timer quant-platform-maintenance.timer &&
+  sudo systemctl start quant-platform-backup.service &&
+  sudo systemctl start quant-platform-maintenance.service
+systemctl list-timers 'quant-platform-*'   # two lines, with their next run
+ls -lh ~/backups/quant-platform            # one audit-*.dump, one registry-*.zip
+```
+
+(`docker compose run` reads the terminal: without `</dev/null` it swallows the commands pasted
+after it, which then never run.)
 
 To undo: `sudo systemctl disable --now` on the same two timers. To write the dumps to another disk,
 before the first run: `echo 'BACKUP_DEST=/mnt/…' | sudo tee /etc/quant-platform-backup.conf`.
