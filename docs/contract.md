@@ -35,7 +35,7 @@ exécutable : [`common/qp_common/envelope.schema.json`](../common/qp_common/enve
 | `occurred_at` | horodatage UTC de l'événement, **posé par le producteur** (pas par le sink) ; sert à la partition mensuelle |
 | `request_id` / `trace_id` | relient l'événement à la requête HTTP et à la trace OpenTelemetry |
 | `username` | `null` pour l'anonyme. `quant-trading`: the operator when a person acts (manual order, kill switch, drill), `null` when the service acts alone; its `request_id` and `trace_id` are `null` (ADR-020) |
-| `producer` | qui a émis, avec quel build : indispensable au *replay* |
+| `producer` | qui a émis, avec quel build : indispensable au *replay*. **Declared, not verified**: Kafka authenticates nobody (ADR-025) |
 | `payload` | modèle typé du producteur ; **jamais** de mot de passe, jeton, en-tête `Authorization` |
 
 **Aucune adresse IP en clair.** Le producteur émet `HMAC-SHA256(secret, ip)`.

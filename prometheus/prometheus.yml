@@ -103,3 +103,15 @@ scrape_configs:
       - source_labels: [__name__]
         regex: 'qt_.*|node_textfile_.*'
         action: keep
+
+  # This platform's own systemd timers (#33): when each unit last succeeded, written by
+  # scripts/record_task.sh and served by the same node-exporter. Alerts qp-backup-late and
+  # qp-maintenance-late. One label, `task`, with two values.
+  - job_name: scheduled-tasks
+    scrape_interval: 60s
+    static_configs:
+      - targets: [node-exporter:9100]
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: 'qp_task_.*'
+        action: keep

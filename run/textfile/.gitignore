@@ -1,0 +1,5 @@
+# Tracked so that git creates this directory, as the user who deploys. If it were missing, Docker
+# would create the mount owned by root, and the timers' units could not write to it. Its content
+# (scripts/record_task.sh) is runtime state.
+*
+!.gitignore

@@ -96,6 +96,29 @@ en-tête de `deploy/quant-platform-backup.service`). **Mettre `BACKUP_DEST` hors
 machine** (NAS, disque USB, cible rclone) : une sauvegarde sur le même disque ne
 protège pas d'une perte de disque.
 
+**Installing both timers** (once, needs root; issue #33). Deploy first, so that the alerts
+and the directory they read exist:
+
+```bash
+cd ~/quant-platform-prod && ./scripts/deploy.sh
+AUDIT_DRY_RUN=1 docker compose run --rm audit-migrate maintain   # what retention would drop: read it first
+sudo cp deploy/quant-platform-{backup,maintenance}.{service,timer} /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now quant-platform-backup.timer quant-platform-maintenance.timer
+sudo systemctl start quant-platform-maintenance.service quant-platform-backup.service   # first run now
+systemctl list-timers 'quant-platform-*'                         # two lines, with their next run
+ls -lh ~/backups/quant-platform                                  # one audit-*.dump, one registry-*.zip
+```
+
+To undo: `sudo systemctl disable --now` on the same two timers. To write the dumps to another disk,
+before the first run: `echo 'BACKUP_DEST=/mnt/…' | sudo tee /etc/quant-platform-backup.conf`.
+
+**Alerts "Audit backup late…" and "Audit maintenance late…"**: no recorded success of the unit for
+26 hours, or none ever. Each unit writes the time of its last success to `run/textfile/`
+(`scripts/record_task.sh`), which node-exporter serves. They fire from the first deployment until
+the timers have run once. A backup or a maintenance run by hand, outside its unit, does not count: the
+alert is about the timer. They do not check the content of a dump, nor the registry export.
+
 **Vérifier une sauvegarde** (la seule preuve qu'elle sert) :
 
 ```bash

@@ -331,7 +331,8 @@ pour un signal qui n'a pas besoin d'être exact.
    sert aux tests.
 6. **Pas d'authentification sur le registre** : joignable seulement sur `dataplatform` et
    `127.0.0.1`. Un producteur compromis pourrait enregistrer un schéma compatible, mais pas
-   en briser un existant (`BACKWARD`). À revoir avec SASL/ACL (lot 06).
+   en briser un existant (`BACKWARD`). À revoir avec SASL/ACL (lot 06). Extended to Kafka itself,
+   with what would reopen it: ADR-025.
 
 **Écarté.** *Confluent Schema Registry* (licence communautaire, ADR-010) ; *registre sur
 Postgres* (un second rôle, une seconde base à sauvegarder) ; *Avro seulement pour le payload*
@@ -1108,3 +1109,62 @@ nothing: the events wait in the spool until the topic exists, as in ADR-019.
 book with the broker's, and not by making either system wait for the other. The price is a key that both
 sides copy without touching. A digest that each side computes for itself is not such a key, unless both
 hash the same bytes.
+
+---
+
+## ADR-025 — Kafka's clients are not authenticated: the internal network is trusted
+
+**Status: accepted** by the maintainer on 2026-12-26 (option 1 of issue #31), authentication being put
+off, not refused. Closes issue #31. Nothing changes in the running platform: this writes down what was
+already true and never decided.
+
+**Context.** Kafka's two client listeners are `PLAINTEXT`, without authentication or ACL: `kafka:9092`
+for the containers of `dataplatform` (and of this project's private network), `127.0.0.1:9094` for the
+host. ADR-014 §6 made the same choice for the schema registry; for Kafka it was never written.
+
+**Decision.** Every container on `dataplatform` and every process on the host is trusted. What protects
+Kafka is the perimeter: no port published outside `127.0.0.1`, which `scripts/check_compose.py`
+enforces on this repository's compose file, and the choice of who joins `dataplatform`.
+
+**What follows, to be read before relying on the audit trail.** Any of these clients can:
+
+- write any event to any topic, under any `producer.service` and any `username`. The sink checks the
+  envelope's shape, not its author;
+- read every topic, hashed IPs and usernames included;
+- change or delete topics and consumer offsets, since there is no ACL on administration either.
+
+So the audit trail is evidence against mistakes, and against a change made **after** storage (the hash
+chain of ADR-015, the append-only roles). It is not evidence of **who** sent an event, nor against
+someone who already runs code on this server. Principle 2 of CLAUDE.md still holds: a compromised API
+can add events, false ones included, and cannot rewrite those already stored. The trial ledger check has
+the limit that ADR-023 states: whoever can write to Kafka can cover a cut with a false statement.
+
+**Joining `dataplatform` is therefore a grant of trust.** A container that runs code nobody here has
+read, or that answers the Internet without needing Kafka, does not join it.
+
+**What reopens this decision**, any one of them:
+
+- a client outside this server, or a port published outside `127.0.0.1`;
+- a container on `dataplatform` that runs arbitrary code from outside (third-party plugins, uploaded
+  programs). The payoff scripts that `quant-modeling` prices for its visitors are not that: its own
+  parser reads them in a language that has no network access. A flaw in that parser would be;
+- a second person with an account on the server;
+- a use of the trail where the author must be proven: real orders in `quant-trading` (its lot T7), or an
+  auditor other than the maintainer.
+
+**Rejected for now.**
+- *SASL/SCRAM and one ACL per producer* (option 2): the right answer when one of the cases above
+  happens, and exercise 3 of the lab (`scripts/lab_sasl.sh`) has already shown the rules needed,
+  including that the sink must write to the DLQ. Every producer and consumer needs a credential at the
+  same time, across several repositories, and on this server those credentials would sit in `.env` files
+  that a process of the same user can read: little gained today.
+- *A network per producer* (option 3): limits who reaches Kafka, not what they claim once there, and
+  does nothing for the host.
+- *Events signed by the producer* (option 4): the only one that proves the author after storage. It
+  changes the envelope of every producer and needs key rotation; to be weighed again with option 2 for
+  real orders.
+
+**Learning note.** Authentication says who is speaking, authorisation what they may do, and integrity
+that nothing changed since. The hash chain gives the third only. A desk runs Kafka with the first two
+because dozens of teams share the cluster; here one person owns every client, so the boundary that
+counts is the server's own.

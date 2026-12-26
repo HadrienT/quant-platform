@@ -23,3 +23,5 @@ WorkingDirectory=/home/hadriensuper/quant-platform-prod
 ExecStart=/bin/bash scripts/backup_audit.sh
 # The schema registry export rides along; a failure here must not fail the audit backup.
 ExecStartPost=-/bin/bash scripts/backup_registry.sh
+# Only after a successful dump: the alert qp-backup-late reads it (#33).
+ExecStartPost=/bin/bash scripts/record_task.sh audit-backup

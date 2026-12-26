@@ -20,3 +20,5 @@ User=hadriensuper
 SupplementaryGroups=docker
 WorkingDirectory=/home/hadriensuper/quant-platform-prod
 ExecStart=/usr/bin/docker compose run --rm audit-migrate maintain
+# Only after a success: the alert qp-maintenance-late reads it (#33).
+ExecStartPost=/bin/bash scripts/record_task.sh audit-maintenance
