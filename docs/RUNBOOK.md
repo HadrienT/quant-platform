@@ -105,15 +105,17 @@ cd ~/quant-platform-prod && ./scripts/deploy.sh &&
 ```
 
 If the last line, `partitions dropped (dry_run=true):`, names nothing you want to keep, install.
-Each step runs only if the one before succeeded, and the backup is made before anything is dropped:
+To write the dumps to another disk, say so first:
+`echo 'BACKUP_DEST=/mnt/…' | sudo tee /etc/quant-platform-backup.conf`. Each step runs only if the one
+before succeeded: a backup exists before anything is dropped, and the timers start last.
 
 ```bash
 cd ~/quant-platform-prod &&
   sudo cp deploy/quant-platform-{backup,maintenance}.{service,timer} /etc/systemd/system/ &&
   sudo systemctl daemon-reload &&
-  sudo systemctl enable --now quant-platform-backup.timer quant-platform-maintenance.timer &&
   sudo systemctl start quant-platform-backup.service &&
-  sudo systemctl start quant-platform-maintenance.service
+  sudo systemctl start quant-platform-maintenance.service &&
+  sudo systemctl enable --now quant-platform-backup.timer quant-platform-maintenance.timer
 ```
 
 Then check:
@@ -126,8 +128,7 @@ ls -lh ~/backups/quant-platform            # one audit-*.dump, one registry-*.zi
 (Paste one block at a time. `docker compose run`, without `</dev/null`, and `sudo` read the terminal:
 they swallow the commands pasted after them, which then never run.)
 
-To undo: `sudo systemctl disable --now` on the same two timers. To write the dumps to another disk,
-before the first run: `echo 'BACKUP_DEST=/mnt/…' | sudo tee /etc/quant-platform-backup.conf`.
+To undo: `sudo systemctl disable --now` on the same two timers.
 
 **Alerts "Audit backup late…" and "Audit maintenance late…"**: no recorded success of the unit for
 26 hours, or none ever. Each unit writes the time of its last success to `run/textfile/`
@@ -139,8 +140,8 @@ alert is about the timer. They do not check the content of a dump, nor the regis
 
 ```bash
 scripts/restore_audit.sh ~/backups/quant-platform/audit-<date>.dump   # → base qm_audit_restore
-docker compose exec qm-audit psql -U qm_admin -d qm_audit_restore -c 'select count(*) from audit.events'
-docker compose exec qm-audit psql -U qm_admin -d postgres -c 'drop database qm_audit_restore'
+docker compose exec -T qm-audit psql -U qm_admin -d qm_audit_restore -c 'select count(*) from audit.events' </dev/null
+docker compose exec -T qm-audit psql -U qm_admin -d postgres -c 'drop database qm_audit_restore' </dev/null
 ```
 
 Le script **refuse** de restaurer sur `qm_audit` (la base vivante).
