@@ -114,12 +114,17 @@ cd ~/quant-platform-prod &&
   sudo systemctl enable --now quant-platform-backup.timer quant-platform-maintenance.timer &&
   sudo systemctl start quant-platform-backup.service &&
   sudo systemctl start quant-platform-maintenance.service
+```
+
+Then check:
+
+```bash
 systemctl list-timers 'quant-platform-*'   # two lines, with their next run
 ls -lh ~/backups/quant-platform            # one audit-*.dump, one registry-*.zip
 ```
 
-(`docker compose run` reads the terminal: without `</dev/null` it swallows the commands pasted
-after it, which then never run.)
+(Paste one block at a time. `docker compose run`, without `</dev/null`, and `sudo` read the terminal:
+they swallow the commands pasted after them, which then never run.)
 
 To undo: `sudo systemctl disable --now` on the same two timers. To write the dumps to another disk,
 before the first run: `echo 'BACKUP_DEST=/mnt/…' | sudo tee /etc/quant-platform-backup.conf`.
