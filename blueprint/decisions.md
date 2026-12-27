@@ -779,9 +779,9 @@ the state is a query over history, not a row that is overwritten.
 
 ## ADR-023 — The trial ledger, stated to the audit trail: `backtest.trial`
 
-**Status: accepted** by the maintainer on 2026-12-23, as written. Would close issue #24
-(counterpart HadrienT/quant-modeling#623; the ledger is quant-backtest's ADR-014). Nothing here
-does anything until `quant-modeling` emits the new event.
+**Status: accepted** by the maintainer on 2026-12-23, as written. Closes issue #24
+(counterpart HadrienT/quant-modeling#623; the ledger is quant-backtest's ADR-014).
+`quant-modeling` emits the event since 2026-12-24 (its #856, merged in its PR #867).
 
 **Context.** `quant-modeling` keeps a trial ledger: one row per backtest run made in a research
 family, failed runs included, because an honest deflated Sharpe ratio needs every trial. It is a
@@ -984,9 +984,9 @@ certificate transparency logs do, and what ADR-015 named as missing from this re
 
 ## ADR-024 — `backtest.promotion`: a strategy promoted from quant-modeling to quant-trading
 
-**Status: accepted** by the maintainer on 2026-12-23, as written. Would close issue #25
-(counterpart HadrienT/quant-modeling#768, item 1). Nothing here does anything until
-`quant-modeling` emits the new event. ADR-023 came with PR #27; the two do not depend on
+**Status: accepted** by the maintainer on 2026-12-23, as written. Closes issue #25
+(counterpart HadrienT/quant-modeling#768, item 1). `quant-modeling` emits the event since
+2026-12-24 (its #856, merged in its PR #867). ADR-023 came with PR #27; the two do not depend on
 each other.
 
 **Context.** `quant-modeling` promotes a strategy from a report of a research family (its ADR-012).
