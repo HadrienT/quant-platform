@@ -760,7 +760,7 @@ groups:
 
       # Why this threshold: Each trading.alert the catalog marks page=yes (quant-trading supervision/catalog.py, list mirrored here:
       #   kill_switch_triggered, realtime_limit_breach, reconciliation_break, order_unknown, order_send_failed,
-      #   broker_disconnected, trading_day_halted, pin_risk), within 3 minutes = 6 evaluations, so one event cannot
+      #   broker_disconnected, trading_day_halted, trading_day_died, limit_watch_blind, pin_risk), within 3 minutes = 6 evaluations, so one event cannot
       #   fall between two. One alert instance per (alert, drill): the summary says DRILL for an exercise, which must
       #   page like a real alert (quant-trading T6 is done when every alert has fired once in a drill). Real
       #   kill_switch_triggered, realtime_limit_breach, reconciliation_break and broker_disconnected are left out: the
@@ -779,7 +779,7 @@ groups:
               format: table
               rawQuery: true
               editorMode: code
-              rawSql: 'SELECT payload->''event''->>''name'' AS alert, CASE WHEN coalesce((payload->''event''->>''drill'')::boolean, false) THEN ''yes'' ELSE ''no'' END AS drill, count(*) AS value FROM audit.events WHERE type = ''trading.alert'' AND occurred_at > now() - interval ''3 minutes'' AND payload->''event''->>''name'' IN (''kill_switch_triggered'', ''realtime_limit_breach'', ''reconciliation_break'', ''order_unknown'', ''order_send_failed'', ''broker_disconnected'', ''trading_day_halted'', ''pin_risk'') AND (coalesce((payload->''event''->>''drill'')::boolean, false) OR payload->''event''->>''name'' NOT IN (''kill_switch_triggered'', ''realtime_limit_breach'', ''reconciliation_break'', ''broker_disconnected'')) GROUP BY 1, 2'
+              rawSql: 'SELECT payload->''event''->>''name'' AS alert, CASE WHEN coalesce((payload->''event''->>''drill'')::boolean, false) THEN ''yes'' ELSE ''no'' END AS drill, count(*) AS value FROM audit.events WHERE type = ''trading.alert'' AND occurred_at > now() - interval ''3 minutes'' AND payload->''event''->>''name'' IN (''kill_switch_triggered'', ''realtime_limit_breach'', ''reconciliation_break'', ''order_unknown'', ''order_send_failed'', ''broker_disconnected'', ''trading_day_halted'', ''trading_day_died'', ''limit_watch_blind'', ''pin_risk'') AND (coalesce((payload->''event''->>''drill'')::boolean, false) OR payload->''event''->>''name'' NOT IN (''kill_switch_triggered'', ''realtime_limit_breach'', ''reconciliation_break'', ''broker_disconnected'')) GROUP BY 1, 2'
           - refId: B
             datasourceUid: __expr__
             model:
@@ -824,7 +824,7 @@ groups:
               format: table
               rawQuery: true
               editorMode: code
-              rawSql: 'SELECT payload->''event''->>''name'' AS alert, CASE WHEN coalesce((payload->''event''->>''drill'')::boolean, false) THEN ''yes'' ELSE ''no'' END AS drill, count(*) AS value FROM audit.events WHERE type = ''trading.alert'' AND occurred_at > now() - interval ''3 minutes'' AND payload->''event''->>''name'' NOT IN (''kill_switch_triggered'', ''realtime_limit_breach'', ''reconciliation_break'', ''order_unknown'', ''order_send_failed'', ''broker_disconnected'', ''trading_day_halted'', ''pin_risk'') AND payload->''event''->>''severity'' IN (''warning'', ''critical'') GROUP BY 1, 2'
+              rawSql: 'SELECT payload->''event''->>''name'' AS alert, CASE WHEN coalesce((payload->''event''->>''drill'')::boolean, false) THEN ''yes'' ELSE ''no'' END AS drill, count(*) AS value FROM audit.events WHERE type = ''trading.alert'' AND occurred_at > now() - interval ''3 minutes'' AND payload->''event''->>''name'' NOT IN (''kill_switch_triggered'', ''realtime_limit_breach'', ''reconciliation_break'', ''order_unknown'', ''order_send_failed'', ''broker_disconnected'', ''trading_day_halted'', ''trading_day_died'', ''limit_watch_blind'', ''pin_risk'') AND payload->''event''->>''severity'' IN (''warning'', ''critical'') GROUP BY 1, 2'
           - refId: B
             datasourceUid: __expr__
             model:
