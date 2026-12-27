@@ -55,6 +55,7 @@ façon idempotente par `scripts/`.
 | `qm.audit.auth.v1` | `username` (ou `anon:<hash ip>`) | 3 | 90 j | `login_ok`, `login_failed`, `register`, `rate_limited`, `token_invalid` |
 | `qm.audit.xva.v1` | `username` (or `anon:<ip hash>`) | 3 | 90 d | `xva.valuation`: one xVA run, enough to replay it (ADR-019) |
 | `qm.audit.backtest.v1` | `username` (or `anon:<ip hash>`) | 3 | 90 d | `backtest.run`: one backtest run (ADR-019) |
+| `qm.audit.frtb.v1` | `username` (or `anon:<ip hash>`) | 3 | 90 d | `frtb.capital`: one market risk capital of a trial portfolio under five rule sets, enough to replay it (ADR-026) |
 | `qm.audit.trial.v1` | `producer.service` | 1 | 90 d | `backtest.trial`: one row of the trial ledger, failed trials included, and its last row again every day (§7, ADR-023, accepted, not emitted yet) |
 | `qm.audit.admin.v1` | `username` | 1 | 90 d | `admin.site_pages`: an admin action on the site pages (ADR-019) |
 | `qm.audit.promotion.v1` | `username` | 1 | 90 d | `backtest.promotion`: a strategy's promotion to quant-trading, granted or refused (below, ADR-024, accepted, not emitted yet) |

@@ -1168,3 +1168,31 @@ read, or that answers the Internet without needing Kafka, does not join it.
 that nothing changed since. The hash chain gives the third only. A desk runs Kafka with the first two
 because dozens of teams share the cluster; here one person owns every client, so the boundary that
 counts is the server's own.
+
+---
+
+## ADR-026 — Topic for `frtb.capital`, quant-modeling's market risk capital
+
+Closes issue #36 (counterpart of HadrienT/quant-modeling#816, producer PR
+HadrienT/quant-modeling#906).
+
+**Context.** The `quant-modeling` API computes the market risk capital of a trial portfolio under
+five rule sets (Basel, the EU, its relief, the UK, the US) and records each run, so that it can be
+replayed. The event type has no topic.
+
+**Decision.** One topic, as in ADR-019, declared in `topics/topics.yml` and `docs/contract.md` §2:
+
+| Topic | Type | Key | Partitions | Retention |
+|---|---|---|---|---|
+| `qm.audit.frtb.v1` | `frtb.capital` | `username` (or `anon:<ip hash>`) | 3 | 90 d |
+
+1. **The payload belongs to the producer** (contract §5): the request with its day, the date and hash
+   of each market input, the charges under each text and the code builds. No market value and no
+   position of a user: the portfolios are written in the producer's code.
+2. **No sink change**: the subscription by regex of `audit-sink` covers the name. `data-quality`
+   keeps its explicit list.
+3. **Order of deployment**: this first, then the producer. Kafka does not create topics by itself, and
+   until this one exists the producer's events wait in its spool, retried every 30 s; none is lost.
+
+**Rejected.** *Sharing `qm.audit.valuation.v1` or `qm.audit.xva.v1`*: one topic would carry two payload
+schemas, for the reason given in ADR-019.
