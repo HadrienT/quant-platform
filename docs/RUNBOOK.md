@@ -330,7 +330,7 @@ while, mute the topic in the app; to stop them, empty `NTFY_URL` and redeploy.
 
 ### Trial ledger (alert `qp-trial-ledger`, ADR-023)
 
-*Silent until `quant-modeling` emits `backtest.trial`.* The dashboard **Trial
+`quant-modeling` emits `backtest.trial` since 2026-12-24. The dashboard **Trial
 ledger** (uid `qp-trial-ledger`) lists the findings; the same list in SQL is
 `SELECT * FROM audit.v_trial_ledger_problems ORDER BY evidence_at DESC`. **Nothing is ever
 corrected in the audit database**: a finding is closed by a new event, or it stays as the record of

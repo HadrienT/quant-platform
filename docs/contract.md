@@ -56,9 +56,9 @@ façon idempotente par `scripts/`.
 | `qm.audit.xva.v1` | `username` (or `anon:<ip hash>`) | 3 | 90 d | `xva.valuation`: one xVA run, enough to replay it (ADR-019) |
 | `qm.audit.backtest.v1` | `username` (or `anon:<ip hash>`) | 3 | 90 d | `backtest.run`: one backtest run (ADR-019) |
 | `qm.audit.frtb.v1` | `username` (or `anon:<ip hash>`) | 3 | 90 d | `frtb.capital`: one market risk capital of a trial portfolio under five rule sets, enough to replay it (ADR-026) |
-| `qm.audit.trial.v1` | `producer.service` | 1 | 90 d | `backtest.trial`: one row of the trial ledger, failed trials included, and its last row again every day (§7, ADR-023, accepted, not emitted yet) |
+| `qm.audit.trial.v1` | `producer.service` | 1 | 90 d | `backtest.trial`: one row of the trial ledger, failed trials included, and its last row again every day (§7, ADR-023, emitted since 2026-12-24) |
 | `qm.audit.admin.v1` | `username` | 1 | 90 d | `admin.site_pages`: an admin action on the site pages (ADR-019) |
-| `qm.audit.promotion.v1` | `username` | 1 | 90 d | `backtest.promotion`: a strategy's promotion to quant-trading, granted or refused (below, ADR-024, accepted, not emitted yet) |
+| `qm.audit.promotion.v1` | `username` | 1 | 90 d | `backtest.promotion`: a strategy's promotion to quant-trading, granted or refused (below, ADR-024, emitted since 2026-12-24) |
 | `qm.trading.decision.v1` | account | 3 | 90 d | `trading.decision`: a strategy decision, its inputs and wheel builds (ADR-020) |
 | `qm.trading.order.v1` | account | 3 | 90 d | `trading.order`: each order state change, with the client order id |
 | `qm.trading.execution.v1` | account | 3 | 90 d | `trading.execution`: each execution, correction (bust) and commission |
@@ -89,7 +89,7 @@ republie tel quel, avec en-têtes : `dlq.source.topic`, `dlq.source.partition`,
 **Kafka n'est pas l'archive.** Rétention de 90 j : assez pour rejouer et
 reconstruire. La source de vérité durable est la base d'audit.
 
-### `backtest.promotion` (ADR-024, accepted, not emitted yet)
+### `backtest.promotion` (ADR-024, emitted since 2026-12-24)
 
 `quant-modeling` checks a strategy, then hands out the package that `quant-trading` registers
 (quant-modeling ADR-012). A request leaves one event, whatever its outcome, once the family is
@@ -349,7 +349,7 @@ Renaming one of these series is a change of this contract.
 mirrors its list of paging alert names in `qt-paging-alert` (`alerts/rules.yml`). A drill
 (`payload.event.drill = true`) pages like a real alert and is marked `DRILL:`.
 
-## 7. The trial ledger's events (ADR-023, accepted, not emitted yet)
+## 7. The trial ledger's events (ADR-023, emitted since 2026-12-24)
 
 `quant-modeling` keeps an append-only ledger of every backtest trial, each row holding the
 SHA-256 of the row before it (`api/app/backtest/ledger.py`). The ledger stays there. What
@@ -385,7 +385,7 @@ crosses the boundary is a **statement** of each row, in an event of type `backte
 | `trial_id`, `status` | the row's own; `status` is `completed` or `failed` |
 | `family_id` | the row's own when `status` is `completed`; **`null` when it is `failed`** (below) |
 | `previous_hash`, `row_hash` | the row's own, 64 lowercase hexadecimal digits, **read from the ledger**, never recomputed for the event |
-| `first_broken_id` | required on a `head`, allowed on the others: what the ledger's `verify()` answers just before. `null` only when the whole chain holds **and no row's stored series is missing** (`verify()` does not check the second today): a `head` with `null` closes findings |
+| `first_broken_id` | required on a `head`, allowed on the others: what the ledger's `verify()` answers just before. `null` only when the whole chain holds **and no row's stored series is missing** (`verify()` checks both since quant-modeling#867): a `head` with `null` closes findings |
 | `kind`, `recorded_at` | for the reader; the check does not use them |
 
 - **What the event leaves out, on purpose**: the script, the request, the error text and the
