@@ -130,6 +130,10 @@ they swallow the commands pasted after them, which then never run.)
 
 To undo: `sudo systemctl disable --now` on the same two timers.
 
+**After a change of a unit file**, a deployment does not update the server's copy: run the `cp` and the
+`daemon-reload` above again. The backup writes at the lowest disk priority (`IOSchedulingClass=idle`),
+so that it never holds up the site; Postgres's own reads keep theirs.
+
 **Alerts "Audit backup late…" and "Audit maintenance late…"**: no recorded success of the unit for
 26 hours, or none ever. Each unit writes the time of its last success to `run/textfile/`
 (`scripts/record_task.sh`), which node-exporter serves. They fire from the first deployment until
