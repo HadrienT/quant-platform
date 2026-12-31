@@ -20,6 +20,12 @@ User=hadriensuper
 SupplementaryGroups=docker
 EnvironmentFile=-/etc/quant-platform-backup.conf
 WorkingDirectory=/home/hadriensuper/quant-platform-prod
+# After everything else, on the CPU and on the disk: on 2026-12-30 a full system disk
+# stopped the site for seven minutes. This covers what the unit's own processes do,
+# writing and pruning the dumps. The reads are Postgres's, inside its container, and
+# keep its priority: a few seconds a night.
+Nice=19
+IOSchedulingClass=idle
 ExecStart=/bin/bash scripts/backup_audit.sh
 # The schema registry export rides along; a failure here must not fail the audit backup.
 ExecStartPost=-/bin/bash scripts/backup_registry.sh
