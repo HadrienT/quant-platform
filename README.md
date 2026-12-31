@@ -79,4 +79,11 @@ All in French.
 
 ## License
 
-[MIT](LICENSE)
+The author's own code is under the [MIT licence](LICENSE). The licence covers that code only, and the author
+claims no right over anything else found here:
+
+- **Market data**, and the figures computed from them, are not under the MIT licence. The data belong to their
+  providers or owners, whose terms apply.
+- **Papers, books and regulatory texts** cited, quoted or indexed belong to their authors and publishers.
+- **Names and trademarks** belong to their owners.
+- **Third-party software** keeps its own licence.
