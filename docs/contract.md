@@ -277,9 +277,10 @@ supprimer une partition entière — jamais un `DELETE` ligne à ligne.
 **Retention by type (migration `0007`, ADR-020).** The global window is
 `AUDIT_RETENTION_MONTHS` (12). `audit.retention_policy` lists the types kept longer:
 `trading.%` 60 months (MiFID II order and transaction records). A partition past the
-global window that still holds such a row inside its policy's window is **kept whole**,
-other types with it (`audit.retention_holds()` names them). A policy can only lengthen
-retention.
+global window that still holds such a row inside its policy's window is replaced by one with
+**those rows only** (migration `0009`, ADR-027): every other type, visitors' events included,
+leaves after the global window. `audit.retention_holds()` names the partitions kept this way.
+A policy can only lengthen retention.
 
 ## 4. Sémantique de livraison
 

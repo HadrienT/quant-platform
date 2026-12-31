@@ -1196,3 +1196,34 @@ replayed. The event type has no topic.
 
 **Rejected.** *Sharing `qm.audit.valuation.v1` or `qm.audit.xva.v1`*: one topic would carry two payload
 schemas, for the reason given in ADR-019.
+
+## ADR-027 — A longer retention keeps its own rows, not the whole month
+
+Amends ADR-020 §4. Asked by the maintainer on 2026-12-31.
+
+**Context.** ADR-020 keeps `trading.*` 60 months by holding the monthly partition that contains it,
+other types included. `quant-trading` writes on every trading day, so every month was going to be
+held: the usernames, hashed IPs and requests of the site's visitors would have stayed 60 months for a
+reason that has nothing to do with them. The GDPR asks that personal data be kept no longer than their
+purpose needs (art. 5(1)(e)), and the CNIL's recommendation on logging gives six months to one year as
+the usual range. No partition has reached the 12 months yet: the first does in autumn 2027.
+
+**Decision.** Past the global window, `audit.trim_held_partitions()` (migration `0009`) replaces a held
+partition by one with only the rows of the policies still running: copy, detach, drop the old one
+whole, attach the new one on the same range, in one transaction. The nightly maintenance runs it before
+the drop of expired partitions. `AUDIT_DRY_RUN=1` shows what it would do.
+
+- There is still no `DELETE` and no `UPDATE`, and the append-only trigger is never disabled.
+- The hash chain holds: rows keep their chain columns, and a chain follows one topic, which carries one
+  domain.
+- `audit.events` is locked while a month is copied, once per month of data. The sink waits, and Kafka
+  keeps its events.
+- The nightly dumps taken before keep the removed rows until they expire themselves.
+
+**Consequence.** quant-modeling's privacy page and account export say "12 to 60 months": they change once
+this is deployed (issue there).
+
+**Rejected.** *Sub-partitioning each month by type*: `type` would have to join the primary key, the sink's
+idempotence would rest on it, and every existing partition would have to be rebuilt. *A second table for
+trading events*: every view, alert and dashboard would have to read both. *12 months for everything*: it
+loses the five-year practice that ADR-020 adopted on purpose.
