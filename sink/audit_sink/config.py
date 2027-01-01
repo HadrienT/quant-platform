@@ -27,6 +27,9 @@ class Config:
     # Subscribed but without any partition for this long = stuck outside the group:
     # exit and let Docker restart the process (issue #9, qp_common.watchdog).
     max_unassigned_s: float = 120.0
+    # The loop gave no sign of life for this long = blocked in a call that never returns:
+    # the process ends and Docker restarts it (qp_common.watchdog).
+    max_stalled_s: float = 180.0
     db: dict[str, str] = field(default_factory=dict)
 
     @classmethod
@@ -45,6 +48,7 @@ class Config:
             max_unassigned_s=float(
                 e.get("SINK_MAX_UNASSIGNED_S", cls.max_unassigned_s)
             ),
+            max_stalled_s=float(e.get("SINK_MAX_STALLED_S", cls.max_stalled_s)),
             db={
                 "host": e.get("PGHOST", "qm-audit"),
                 "port": e.get("PGPORT", "5432"),

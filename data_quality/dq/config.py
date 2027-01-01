@@ -22,6 +22,9 @@ class Config:
     # Subscribed but without any partition for this long = stuck outside the group:
     # exit and let Docker restart the process (issue #9, qp_common.watchdog).
     max_unassigned_s: float = 120.0
+    # The loop gave no sign of life for this long = blocked in a call that never returns:
+    # the process ends and Docker restarts it (qp_common.watchdog).
+    max_stalled_s: float = 180.0
 
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> "Config":
@@ -41,4 +44,5 @@ class Config:
             debug_delay_s=int(e.get("DQ_DEBUG_DELAY_MS", "0")) / 1000,
             log_events=e.get("DQ_LOG_EVENTS", "0") == "1",
             max_unassigned_s=float(e.get("DQ_MAX_UNASSIGNED_S", cls.max_unassigned_s)),
+            max_stalled_s=float(e.get("DQ_MAX_STALLED_S", cls.max_stalled_s)),
         )

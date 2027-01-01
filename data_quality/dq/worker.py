@@ -20,7 +20,7 @@ from qp_common.errors import Shutdown, TransientError
 from qp_common.lifecycle import GracefulStop
 from qp_common.logs import fields
 from qp_common.retry import retry_transient
-from qp_common.watchdog import AssignmentWatchdog
+from qp_common.watchdog import AssignmentWatchdog, LoopWatchdog
 from qp_common.wire import Decoder
 
 from .aggregate import SKIPPED, Aggregator
@@ -39,6 +39,7 @@ class Worker:
         sleep: Callable[[float], None] = time.sleep,
         decoder: Decoder | None = None,
         watchdog: AssignmentWatchdog | None = None,
+        loop: LoopWatchdog | None = None,
     ) -> None:
         self._cfg = cfg
         self._consumer = consumer
@@ -47,6 +48,8 @@ class Worker:
         self._sleep = sleep
         self._decoder = decoder or Decoder(None)
         self._watchdog = watchdog or AssignmentWatchdog(cfg.max_unassigned_s)
+        # Inert unless the entry point started its thread.
+        self._loop = loop or LoopWatchdog(cfg.max_stalled_s)
         self._uncommitted: dict[tuple[str, int], int] = {}
 
     def run(self) -> None:
@@ -56,6 +59,7 @@ class Worker:
         log.info("data-quality started", extra=fields(topics=list(self._cfg.topics)))
         try:
             while not self._stop.requested:
+                self._loop.beat()
                 msgs = self._consumer.consume(
                     num_messages=self._cfg.batch_size, timeout=self._cfg.batch_timeout_s
                 )
@@ -72,6 +76,7 @@ class Worker:
         """Decode one message; a schema-registry outage is retried, not skipped."""
 
         def on_error(exc: TransientError, delay: float) -> None:
+            self._loop.beat()  # waiting for a dependency is not a stall
             log.error(
                 "schema registry unavailable, retrying without commit",
                 extra=fields(error=str(exc), retry_in_s=round(delay, 1)),

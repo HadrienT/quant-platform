@@ -8,7 +8,7 @@ from confluent_kafka import Consumer
 from qp_common import logs, metrics
 from qp_common.lifecycle import GracefulStop
 from qp_common.logs import fields
-from qp_common.watchdog import ConsumerStuck
+from qp_common.watchdog import ConsumerStuck, LoopWatchdog
 from qp_common.wire import Decoder, RegistryClient
 
 from .aggregate import Aggregator
@@ -37,12 +37,17 @@ def main() -> None:
             "session.timeout.ms": 30000,
         }
     )
+    # Also bounds the cleanup below, which may block on a lost broker.
+    loop = LoopWatchdog(cfg.max_stalled_s)
+    loop.start()
     stuck = False
     try:
         registry = (
             RegistryClient(cfg.schema_registry_url) if cfg.schema_registry_url else None
         )
-        Worker(cfg, consumer, aggregator, stop, decoder=Decoder(registry)).run()
+        Worker(
+            cfg, consumer, aggregator, stop, decoder=Decoder(registry), loop=loop
+        ).run()
     except ConsumerStuck as exc:
         # Exit non-zero so Docker restarts a fresh process (issue #9).
         log.error("consumer stuck outside its group", extra=fields(error=str(exc)))

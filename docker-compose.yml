@@ -236,6 +236,8 @@ services:
     # Healthy only while the consumer holds partitions (issue #9: a stuck consumer
     # used to stay "healthy" because /metrics still answered). The process itself
     # exits after SINK/DQ_MAX_UNASSIGNED_S without partitions; this makes it visible.
+    # It also fails when the loop itself is blocked; the process then ends after
+    # SINK/DQ_MAX_STALLED_S.
     healthcheck:
       test: [CMD, python, -m, qp_common.health, "9108"]
       interval: 15s
@@ -326,6 +328,8 @@ services:
     # Healthy only while the consumer holds partitions (issue #9: a stuck consumer
     # used to stay "healthy" because /metrics still answered). The process itself
     # exits after SINK/DQ_MAX_UNASSIGNED_S without partitions; this makes it visible.
+    # It also fails when the loop itself is blocked; the process then ends after
+    # SINK/DQ_MAX_STALLED_S.
     healthcheck:
       test: [CMD, python, -m, qp_common.health, "9109"]
       interval: 15s

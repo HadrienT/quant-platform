@@ -8,7 +8,7 @@ from confluent_kafka import Consumer, Producer
 from qp_common import logs, metrics
 from qp_common.lifecycle import GracefulStop
 from qp_common.logs import fields
-from qp_common.watchdog import ConsumerStuck
+from qp_common.watchdog import ConsumerStuck, LoopWatchdog
 from qp_common.wire import Decoder, RegistryClient
 
 from .config import Config
@@ -51,9 +51,14 @@ def main() -> None:
     registry = (
         RegistryClient(cfg.schema_registry_url) if cfg.schema_registry_url else None
     )
+    # Also bounds the cleanup below, which may block on a lost broker.
+    loop = LoopWatchdog(cfg.max_stalled_s)
+    loop.start()
     stuck = False
     try:
-        Worker(cfg, consumer, producer, store, stop, decoder=Decoder(registry)).run()
+        Worker(
+            cfg, consumer, producer, store, stop, decoder=Decoder(registry), loop=loop
+        ).run()
     except ConsumerStuck as exc:
         # Exit non-zero so Docker restarts a fresh process (issue #9). Nothing is
         # pending: offsets are only committed after processing, so the new process
