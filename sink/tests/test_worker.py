@@ -1,10 +1,15 @@
+import os
 import pathlib
 import re
+import subprocess
+import sys
 
 import pytest
 
 from audit_sink.config import DEFAULT_TOPICS_REGEX, Config
 from audit_sink.worker import Shutdown
+from qp_common.errors import TransientError
+from qp_common.watchdog import EXIT_STALLED, LoopWatchdog
 
 from conftest import TRANSIENT, msg
 
@@ -207,3 +212,76 @@ def test_topic_regex_archives_every_event_topic_of_topics_yml():
     rx = re.compile(DEFAULT_TOPICS_REGEX)
     for name in names:
         assert bool(rx.match(name)) == (name != "qm.dlq.v1"), name
+
+
+_BLOCKED_COMMIT = """
+import threading
+from conftest import FakeConsumer, FakeProducer, FakeStore, Journal, msg
+from audit_sink.config import Config
+from audit_sink.worker import Worker
+from qp_common.lifecycle import GracefulStop
+from qp_common.watchdog import LoopWatchdog
+
+
+class Blocked(FakeConsumer):
+    def subscribe(self, *args, **kwargs):
+        pass
+
+    def assignment(self):
+        return ["p"] * 11
+
+    def consume(self, num_messages, timeout):
+        return [msg(1)]
+
+    def commit(self, offsets, asynchronous):
+        print("inserted", store.inserted_batches, flush=True)
+        threading.Event().wait()  # never returns
+
+
+journal = Journal()
+store = FakeStore(journal)
+loop = LoopWatchdog(0.5)
+loop.start()
+Worker(
+    Config(), Blocked(journal), FakeProducer(journal), store, GracefulStop(), loop=loop
+).run()
+"""
+
+
+def test_a_commit_that_never_returns_ends_the_process():
+    """2027-01-01: the batch is in the database, and its offset commit blocks for good."""
+    root = pathlib.Path(__file__).resolve().parents[2]
+    path = [root / "common", root / "sink", root / "sink" / "tests"]
+    done = subprocess.run(
+        [sys.executable, "-c", _BLOCKED_COMMIT],
+        env={**os.environ, "PYTHONPATH": os.pathsep.join(map(str, path))},
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert done.returncode == EXIT_STALLED, done.stderr
+    assert "inserted [[1]]" in done.stdout
+    assert "_commit_uncommitted" in done.stderr  # the stack names the blocked call
+
+
+def test_a_long_database_outage_is_not_a_stall(parts):
+    _, consumer, producer, store, stop, _ = parts
+    from audit_sink.worker import Worker
+
+    beats = []
+
+    class Loop(LoopWatchdog):
+        def beat(self):
+            beats.append(1)
+            super().beat()
+
+    worker = Worker(Config(), consumer, producer, store, stop, loop=Loop(180))
+    store.failures = [TransientError("connection refused")] * 20
+    before = len(beats)
+    worker.process_batch([msg(1)])
+    assert len(beats) - before == 20
+
+
+def test_max_stalled_is_configurable():
+    assert Config.from_env({}).max_stalled_s == 180
+    assert Config.from_env({"SINK_MAX_STALLED_S": "60"}).max_stalled_s == 60

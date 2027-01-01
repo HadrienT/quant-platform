@@ -223,12 +223,20 @@ the audit database for a month.
 
 Since then, a consumer that holds **no partition for 120 s** exits with code 3 and
 Docker restarts it (`qp_common/watchdog.py`); its healthcheck is `unhealthy` while it
-holds none. If the alert still fires:
+holds none.
+
+Incident of 2027-01-01: the broker stalled again and the sink stopped **inside** a call
+to Kafka, most likely the synchronous offset commit. The check above runs in the same
+loop, so it never ran, and the container stayed `healthy`. Since then, a second watchdog
+runs in its own thread: a loop that gives no sign of life for **180 s**
+(`SINK_MAX_STALLED_S`, `DQ_MAX_STALLED_S`) prints the stack of every thread, then the
+process exits with code 4 and Docker restarts it. The healthcheck turns `unhealthy` once
+the loop has been silent for 90 s. If the alert still fires:
 
 | Check | Command |
 |---|---|
 | Is the group alive, and what is its lag? | `docker exec kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server localhost:9092 --describe --group audit-sink` |
-| What did the sink last do? | `docker logs --tail 20 audit-sink` (look for `partitions revoked`, `consumer stuck`, `transient db failure`) |
+| What did the sink last do? | `docker logs --tail 20 audit-sink` (look for `partitions revoked`, `consumer stuck`, `consume loop stalled`, `transient db failure`) |
 | Restart it by hand | `docker restart audit-sink` — always safe: offsets are committed after the database, so it re-reads at worst one batch, and the insert is idempotent (`event_id`) |
 
 - `Group audit-sink not found` = the group has been empty for longer than the offset
