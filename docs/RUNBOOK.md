@@ -215,6 +215,19 @@ append-only) : `scripts/crash_test.sh`, `scripts/test_privileges.sh`, `scripts/a
 - Depuis l'hôte, un client Kafka se connecte sur `127.0.0.1:9094` (listener
   `EXTERNAL`) ; depuis un conteneur du réseau `dataplatform`, sur `kafka:9092`.
 
+### Kafka stalls and restarts
+
+- **The machine pauses, not Kafka.** On 2027-01-01 at 19:49 UTC, while a site image compiled its
+  C++, memory pressure and swapping kept the broker from getting a heartbeat accepted for 9 s: its
+  own controller fenced it, and every consumer group unloaded (issue #45). The bound is now 30 s
+  (`KAFKA_BROKER_SESSION_TIMEOUT_MS`). In `docker logs kafka`: `Unable to send a heartbeat`,
+  `Scheduling unloading of metadata`; in the container's `controller.log`: `Fencing broker 1`.
+- **After a crash, `DUPLICATE_BROKER_REGISTRATION` for up to 30 s is normal**: the broker waits for
+  the session of its previous life to expire, then starts by itself. Measured on a local
+  4.1.1: 3 s to come back after a clean stop, 32 s after a `kill -9`.
+- The healthcheck (`scripts/kafka_health.sh`) sends one ApiVersions request and waits 5 s for the
+  reply; `docker exec kafka bash /opt/health/kafka_health.sh; echo $?` runs it by hand.
+
 ### audit-sink stuck (alerts "Audit sink lag" / "Audit sink stalled")
 
 Incident of 2026-10-20 (issue #9): the broker stalled for a few minutes, dropped every
