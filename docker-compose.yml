@@ -32,6 +32,9 @@ services:
     restart: unless-stopped
     mem_limit: 1g
     cpus: 2
+    # A broker killed before it has closed its session waits 30 s to come back
+    # (KAFKA_BROKER_SESSION_TIMEOUT_MS below): leave it the time to stop cleanly.
+    stop_grace_period: 60s
     environment:
       # The image reads CLUSTER_ID (not KAFKA_CLUSTER_ID) to format the log dir.
       CLUSTER_ID: ${KAFKA_CLUSTER_ID:?run scripts/init_env.sh}
@@ -55,6 +58,13 @@ services:
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      # The controller fences a broker that sends no heartbeat for this long: its
+      # partitions lose their leader and every consumer group is unloaded. With one
+      # node there is nothing to fail over to, so a short bound only turns a pause of
+      # the machine into an outage (default 9 s; outage of 2027-01-01, issue #45).
+      # The cost: after a crash (not a clean stop), the broker waits until the session
+      # of its previous life expires before it can register again.
+      KAFKA_BROKER_SESSION_TIMEOUT_MS: 30000
       KAFKA_LOG_DIRS: /var/lib/kafka/data
       # Without a cap the JVM takes a fraction of the shared machine's RAM.
       KAFKA_HEAP_OPTS: ${KAFKA_HEAP_OPTS:--Xmx512m -Xms512m}
@@ -62,18 +72,15 @@ services:
       - "127.0.0.1:${QP_KAFKA_PORT:-9094}:9094"
     volumes:
       - kafka-data:/var/lib/kafka/data
+      - ./scripts/kafka_health.sh:/opt/health/kafka_health.sh:ro
     networks:
       - default
       - dataplatform
     healthcheck:
-      # The check spawns its own JVM inside the 1 GiB limit: give it a tiny heap.
-      test:
-        - CMD-SHELL
-        - >-
-          KAFKA_HEAP_OPTS='-Xmx64m -Xms32m'
-          /opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null 2>&1
+      # One request and its reply, without a JVM (scripts/kafka_health.sh).
+      test: [CMD, bash, /opt/health/kafka_health.sh]
       interval: 10s
-      timeout: 20s
+      timeout: 10s
       retries: 12
       start_period: 20s
 
